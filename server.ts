@@ -37,7 +37,7 @@ import {
 import { getCreditBalance, deductCredits, addCredits, refundCredits, CREDIT_COSTS } from "./src/lib/creditService.js";
 import { startPublisherWorker, processScheduledPosts } from "./src/lib/publisher.ts";
 import { resetBlockedDelivery } from "./src/lib/deliveryRetry.js";
-import { consumeHubLaunchTicket, verifyHubProvisionRequest, verifyHubSummaryRequest, signPlatformRequest } from "./src/lib/platform.js";
+import { consumeHubLaunchTicket, verifyHubProvisionRequest, verifyHubSummaryRequest, signPlatformRequest, requestHubOrganizationRename } from "./src/lib/platform.js";
 import { deprovisionHubTeamIdentity, provisionHubIdentity } from "./src/lib/hubProvisioning.js";
 import { queueMarketingEvent, startPlatformEventPump } from "./src/lib/platformEvents.js";
 import { decryptToken, encryptToken } from "./src/lib/tokenVault.js";
@@ -943,39 +943,20 @@ app.put("/api/businesses/:id", authenticate, requireMarketingPermission("busines
       .get(req.user.id, id) as any;
     const hubUserId = String(user?.hub_user_id || "");
     const organizationId = String(existing.hub_organization_id || "");
-    const secret = String(process.env.V79_PLATFORM_SHARED_SECRET || "").trim();
-    const hubBase = String(process.env.V79_HUB_INTERNAL_URL || "");
-    if (!hubUserId || !organizationId || secret.length < 32 || !hubBase) {
-      return res.status(503).json({error:"Hub business identity update is not configured."});
-    }
-    const pathname = "/api/platform/organizations/rename";
-    const body = JSON.stringify({
-      organizationId, businessId:id, hubUserId, name:updates.name,
+    const result = await requestHubOrganizationRename({
+      organizationId,
+      scopedOwnerUserId: hubUserId,
+      marketingBusinessId: id,
+      marketingUserId: req.user.id,
+      expectedName: String(existing.name || ""),
+      name: updates.name,
     });
-    const timestamp = String(Date.now());
-    try {
-      const response = await fetch(new URL(pathname, hubBase), {
-        method:"POST",
-        headers:{
-          "content-type":"application/json",
-          "x-v79-service-id":"v79-marketing",
-          "x-v79-timestamp":timestamp,
-          "x-v79-signature":signPlatformRequest({method:"POST",pathname,timestamp,body,secret}),
-        },
-        body,
-        signal:AbortSignal.timeout(5000),
+    if (!result.ok) {
+      return res.status(result.status).json({
+        error: "Hub did not confirm the requested business name. Marketing did not save the change; reload to verify the current name before retrying.",
       });
-      const result:any = await response.json().catch(() => ({}));
-      if (!response.ok ||
-          result?.organization?.id !== organizationId ||
-          result?.organization?.name !== updates.name) {
-        return res.status(response.status === 403 ? 403 : 503)
-          .json({error:"Hub did not confirm the requested business name. Marketing did not save the change; reload to verify the current name before retrying."});
-      }
-      hubNameCommitted = true;
-    } catch {
-      return res.status(503).json({error:"Hub confirmation was unavailable. Marketing did not save the change; reload to check Hub’s current business name before retrying."});
     }
+    hubNameCommitted = true;
   }
 
   let existingBrand:any = {};
