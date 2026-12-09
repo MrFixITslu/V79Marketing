@@ -16,7 +16,6 @@ import cookieParser from "cookie-parser";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { GoogleGenAI, Type } from "@google/genai";
-import { createServer as createViteServer } from "vite";
 import { db, initDb } from "./src/lib/db.js";
 import { profileImageExtension, allowedProfileMediaName, allowedProfileMediaOwner, PROFILE_LOGO_MAX_BYTES, PROFILE_BANNER_MAX_BYTES } from "./src/lib/profileMedia.js";
 import { createAgentCampaignDraft, listAgentCampaignDrafts } from "./src/lib/agentCampaignDrafts.js";
@@ -2464,6 +2463,7 @@ async function startServer() {
   startMarketingDashboard(db);
   startPlatformEventPump(30000);
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "custom",
