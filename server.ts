@@ -951,7 +951,7 @@ app.put("/api/businesses/:id", authenticate, requireMarketingPermission("busines
       expectedName: String(existing.name || ""),
       name: updates.name,
     });
-    if (!result.ok) {
+    if (result.ok === false) {
       return res.status(result.status).json({
         error: "Hub did not confirm the requested business name. Marketing did not save the change; reload to verify the current name before retrying.",
       });
