@@ -5,14 +5,14 @@ type Provider='gemini'|'openai'|'fal'|'replicate'|'runway'|'mcp';
 type Stored={provider:Provider;configured:true;revision:number;updatedAt:string};
 const providers:{id:Provider;label:string;note:string}[]=[
   {id:'gemini',label:'Google Gemini',note:'Personal key for explicitly requested cloud copy generation'},
-  {id:'openai',label:'OpenAI',note:'Credential storage; model adapter not yet enabled'},
+  {id:'openai',label:'OpenAI',note:'Personal OpenAI image generation when enabled; charges belong to your own OpenAI project'},
   {id:'fal',label:'fal.ai',note:'Credential storage; media adapter not yet enabled'},
   {id:'replicate',label:'Replicate',note:'Credential storage; media adapter not yet enabled'},
   {id:'runway',label:'Runway',note:'Credential storage; video adapter not yet enabled'},
   {id:'mcp',label:'MCP gateway',note:'Credential storage only; execution requires a vetted gateway'},
 ];
 export function MediaProviderKeysPanel(){
-  const [provider,setProvider]=useState<Provider>('gemini');
+  const [provider,setProvider]=useState<Provider>('openai');
   const [value,setValue]=useState('');
   const [keys,setKeys]=useState<Stored[]>([]);
   const [ready,setReady]=useState(false);

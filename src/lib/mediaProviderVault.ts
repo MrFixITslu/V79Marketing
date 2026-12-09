@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
+import {ensureOpenAiKeyOwnership,claimOpenAiKeyFingerprint,ownsOpenAiKeyFingerprint} from './mediaKeyOwnership.js';
 
 // BYOK provider definitions identify credentials only. They do not imply that
 // provider adapters have been approved, paid for or connected.
@@ -22,6 +23,10 @@ function masterKey(env:NodeJS.ProcessEnv=process.env):Buffer {
 }
 export function mediaVaultConfigured(env:NodeJS.ProcessEnv=process.env):boolean {
   try {masterKey(env);return true;}catch{return false;}
+}
+// A keyed digest detects reuse without storing a reusable key or a public hash.
+function openAiFingerprint(value:string):string {
+  return crypto.createHmac('sha256',masterKey()).update('v79-openai-owner-v1\0').update(value).digest('hex');
 }
 function aad(actor:MediaKeyActor,provider:MediaKeyProvider):Buffer {
   return Buffer.from(['v79-media-byok-v1',actor.businessId,actor.id,provider].join('\n'),'utf8');
@@ -54,6 +59,7 @@ export function ensureMediaKeyTable(db:Database.Database) {
     ciphertext TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
     credential_generation TEXT NOT NULL DEFAULT '',
+    credential_fingerprint TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY(business_id,user_id,provider),
@@ -63,6 +69,15 @@ export function ensureMediaKeyTable(db:Database.Database) {
   const cols=db.pragma('table_info(media_provider_keys)') as {name:string}[];
   if(!cols.some(v=>v.name==='credential_generation'))
     db.exec("ALTER TABLE media_provider_keys ADD COLUMN credential_generation TEXT NOT NULL DEFAULT ''");
+  if(!cols.some(v=>v.name==='credential_fingerprint'))
+    db.exec("ALTER TABLE media_provider_keys ADD COLUMN credential_fingerprint TEXT NOT NULL DEFAULT ''");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_openai_unique_key ON media_provider_keys(credential_fingerprint) WHERE provider='openai' AND credential_fingerprint<>''");
+  ensureOpenAiKeyOwnership(db);
+  // Preserve already-bound keys. No other member's credential is decrypted.
+  db.transaction(()=>{
+    const existing=db.prepare("SELECT business_id,user_id,credential_fingerprint FROM media_provider_keys WHERE provider='openai' AND credential_fingerprint<>''").all() as {business_id:string;user_id:string;credential_fingerprint:string}[];
+    for(const row of existing)claimOpenAiKeyFingerprint(db,{businessId:row.business_id,id:row.user_id},row.credential_fingerprint);
+  }).immediate();
 }
 function checkedProvider(provider:string):MediaKeyProvider {
   if(!isProvider(provider))throw Error('Unsupported media provider');
@@ -80,26 +95,40 @@ export function saveOwnMediaKey(db:Database.Database,actor:MediaKeyActor,provide
   if(typeof apiKey!=='string'||apiKey.length<12||apiKey.length>4096||apiKey.trim()!==apiKey||
     /[\u0000-\u001f\u007f]/.test(apiKey))throw Error('Invalid API key format');
   // Encrypt before any DB write. If vault key is absent no plaintext persists.
+  if(provider==='openai'&&!/^sk-[A-Za-z0-9_-]{20,4093}$/.test(apiKey))throw Error('Invalid OpenAI API key format');
   const encrypted=encrypt(apiKey,actor,provider),now=new Date().toISOString(),generation=crypto.randomUUID();
+  const fingerprint=provider==='openai'?openAiFingerprint(apiKey):'';
   return db.transaction(()=>{
     // A DB user ID alone is not sufficient. Verify its business ownership too.
     const identity=db.prepare('SELECT 1 FROM users WHERE id=? AND business_id=?')
       .get(actor.id,actor.businessId);
     if(!identity)throw Error('Media credential owner unavailable');
+    if(provider==='openai'){
+      // A pre-migration key is not eligible for generation until securely rebound.
+      // Fail closed rather than decrypting other users' keys during enrolment.
+      const unresolved=db.prepare("SELECT 1 FROM media_provider_keys WHERE provider='openai' AND credential_fingerprint='' AND NOT(business_id=? AND user_id=?) LIMIT 1").get(actor.businessId,actor.id);
+      if(unresolved)throw Error('Existing provider credentials require ownership migration');
+      claimOpenAiKeyFingerprint(db,actor,fingerprint);
+      // Preserve the original binding even if an owner replaces a legacy key.
+      const previous=db.prepare("SELECT ciphertext,credential_fingerprint FROM media_provider_keys WHERE provider='openai' AND business_id=? AND user_id=?").get(actor.businessId,actor.id) as {ciphertext:string;credential_fingerprint:string}|undefined;
+      if(previous&&!previous.credential_fingerprint)
+        claimOpenAiKeyFingerprint(db,actor,openAiFingerprint(decrypt(previous.ciphertext,actor,'openai')));
+    }
     db.prepare(`INSERT INTO media_provider_keys
-      (business_id,user_id,provider,ciphertext,revision,credential_generation,created_at,updated_at)
-      VALUES (?,?,?,?,1,?,?,?)
+      (business_id,user_id,provider,ciphertext,revision,credential_generation,credential_fingerprint,created_at,updated_at)
+      VALUES (?,?,?,?,1,?,?,?,?)
       ON CONFLICT(business_id,user_id,provider) DO UPDATE SET
-        ciphertext=excluded.ciphertext,revision=revision+1,credential_generation=excluded.credential_generation,updated_at=excluded.updated_at`)
-      .run(actor.businessId,actor.id,provider,encrypted,generation,now,now);
+        ciphertext=excluded.ciphertext,revision=revision+1,credential_generation=excluded.credential_generation,credential_fingerprint=excluded.credential_fingerprint,updated_at=excluded.updated_at`)
+      .run(actor.businessId,actor.id,provider,encrypted,generation,fingerprint,now,now);
     return {provider,configured:true}; // Never echo the key or ciphertext.
-  })();
+  }).immediate();
 }
 // This server-only accessor must NEVER be mounted as a browser/API route.
 // Future generation workers must resolve the *current user* and re-check
 // their Hub entitlement and consent before each paid provider call.
 export function readOwnMediaKey(db:Database.Database,actor:MediaKeyActor,providerName:string):string|null {
   const provider=checkedProvider(providerName);
+  if(provider==='openai')return readOwnMediaCredential(db,actor,provider)?.value||null;
   const row=db.prepare(`SELECT ciphertext FROM media_provider_keys
     WHERE business_id=? AND user_id=? AND provider=? AND EXISTS
       (SELECT 1 FROM users WHERE id=? AND business_id=?)`)
@@ -108,19 +137,26 @@ export function readOwnMediaKey(db:Database.Database,actor:MediaKeyActor,provide
 }
 export function readOwnMediaCredential(db:Database.Database,actor:MediaKeyActor,providerName:string){
   const provider=checkedProvider(providerName);
-  const row=db.prepare(`SELECT ciphertext,credential_generation FROM media_provider_keys
+  const row=db.prepare(`SELECT ciphertext,credential_generation,credential_fingerprint FROM media_provider_keys
     WHERE business_id=? AND user_id=? AND provider=? AND EXISTS
       (SELECT 1 FROM users WHERE id=? AND business_id=?)`)
     .get(actor.businessId,actor.id,provider,actor.id,actor.businessId) as
-    {ciphertext:string;credential_generation:string}|undefined;
+    {ciphertext:string;credential_generation:string;credential_fingerprint:string}|undefined;
   if(!row)return null;
   if(!/^[0-9a-f-]{36}$/.test(row.credential_generation))throw Error('Reconnect this personal credential for generation');
-  return {value:decrypt(row.ciphertext,actor,provider),generationId:row.credential_generation};
+  const value=decrypt(row.ciphertext,actor,provider);
+  if(provider==='openai'&&(row.credential_fingerprint!==openAiFingerprint(value)||!ownsOpenAiKeyFingerprint(db,actor,row.credential_fingerprint)))
+    throw Error('Reconnect this personal OpenAI credential for generation');
+  return {value,generationId:row.credential_generation};
 }
 export function deleteOwnMediaKey(db:Database.Database,actor:MediaKeyActor,providerName:string) {
   const provider=checkedProvider(providerName);
-  const removed=db.prepare(`DELETE FROM media_provider_keys
-    WHERE business_id=? AND user_id=? AND provider=?`)
-    .run(actor.businessId,actor.id,provider);
-  return {deleted:removed.changes===1};
+  return db.transaction(()=>{
+    if(provider==='openai'){
+      const row=db.prepare("SELECT credential_fingerprint FROM media_provider_keys WHERE provider='openai' AND business_id=? AND user_id=?").get(actor.businessId,actor.id) as {credential_fingerprint:string}|undefined;
+      if(row&&!ownsOpenAiKeyFingerprint(db,actor,row.credential_fingerprint))throw Error('Reconnect or migrate this key before removing it');
+    }
+    const removed=db.prepare(`DELETE FROM media_provider_keys WHERE business_id=? AND user_id=? AND provider=?`).run(actor.businessId,actor.id,provider);
+    return {deleted:removed.changes===1};
+  }).immediate();
 }

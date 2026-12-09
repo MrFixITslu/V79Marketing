@@ -282,7 +282,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </section>
 
       <footer className="px-1 pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[9px] text-slate-700">
-        <span>V79 Digital Marketing � From Idea to Advantage.</span>
+        <span>V79 Digital Marketing � From Vision to Value.</span>
         <span>Growth metrics are shown only when sourced from connected providers or stored workspace activity.</span>
       </footer>
     </div>

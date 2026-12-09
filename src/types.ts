@@ -335,7 +335,7 @@ export interface GeneratedImage {
   id: string;
   businessId: string;
   prompt: string;
-  dimension: '1080x1080' | '1080x1920' | '1200x630' | '1200x627';
+  dimension: import('./lib/graphicFormats').GraphicDimension;
   platformTarget: string;
   imageUrl: string;
   createdAt: string;

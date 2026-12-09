@@ -30,7 +30,6 @@ import {
   INITIAL_SOCIAL_ACCOUNTS,
   INITIAL_AUDIT_LOGS,
   INITIAL_INVOICES,
-  DEFAULT_CREDIT_BALANCE as INITIAL_CREDIT_BALANCE,
   DEFAULT_BUSINESS_BRAIN as INITIAL_BUSINESS_BRAIN,
   DEFAULT_MARKETING_SCORE as INITIAL_MARKETING_SCORE,
   DEFAULT_WEEKLY_HEALTH_REPORT as INITIAL_WEEKLY_HEALTH_REPORT,
@@ -106,8 +105,9 @@ export default function App() {
     catch { return 'dark'; }
   });
   useEffect(() => { try { window.localStorage.setItem('v79-marketing-theme', theme); } catch {} }, [theme]);
-  const [sessionState, setSessionState] = useState<'loading' | 'authenticated' | 'unauthenticated'>('loading');
+  const [sessionState, setSessionState] = useState<'loading' | 'authenticated' | 'unauthenticated' | 'unavailable'>('loading');
 
+  const [workspaceDataError,setWorkspaceDataError]=useState(false);
   // Keep the current workspace page shareable and stable across reloads.
   // Do not write the URL until the user session is verified.
   useEffect(() => {
@@ -177,7 +177,7 @@ export default function App() {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
 
   // New V79 AI Platform States
-  const [creditBalance, setCreditBalance] = useState<CreditBalance>(INITIAL_CREDIT_BALANCE);
+  const [creditBalance, setCreditBalance] = useState<CreditBalance|null>(null);
   const [aiBrain, setAiBrain] = useState<AIBusinessBrain>(INITIAL_BUSINESS_BRAIN);
   const [marketingScore, setMarketingScore] = useState<MarketingScoreData>(INITIAL_MARKETING_SCORE);
   const [weeklyReport, setWeeklyReport] = useState<WeeklyHealthReport>(INITIAL_WEEKLY_HEALTH_REPORT);
@@ -210,81 +210,47 @@ export default function App() {
     let cancelled = false;
     async function loadSession() {
       try {
-        const sessionResponse = await fetch('/api/auth/me', { credentials: 'same-origin' });
+        const sessionResponse = await fetch('/api/auth/me', { credentials: 'same-origin',signal:AbortSignal.timeout(15000) });
         if (!sessionResponse.ok) {
           if (!cancelled) {
-            setSessionState('unauthenticated');
-            window.location.replace('/api/platform/start');
+            if(sessionResponse.status===401||sessionResponse.status===403){
+              setSessionState('unauthenticated');
+              window.location.replace(window.location.pathname === "/" && !window.location.search && !window.location.hash ? "/brand/official/v1/public-preview-v1.html" : "/api/platform/start");
+            }else setSessionState('unavailable');
           }
           return;
         }
         const session = await sessionResponse.json();
-        if (cancelled || !session?.user || !session?.business) {
-          if (!cancelled) {
-            setSessionState('unauthenticated');
-            window.location.replace('/api/platform/start');
-          }
-          return;
-        }
+        if (cancelled) return;
+        if (!session?.user || !session?.business) {setSessionState('unavailable');return;}
         setCurrentUser(session.user);
         setCurrentBusiness(session.business);
         setUsers([session.user]);
         setBusinesses([session.business]);
-        const [postResponse, customerResponse, creditResponse, campaignResponse, socialResponse, brainResponse, assetResponse, competitorResponse, deliveryResponse, outcomeResponse] = await Promise.all([
-          fetch('/api/posts', { credentials: 'same-origin' }),
-          fetch('/api/customers', { credentials: 'same-origin' }),
-          fetch('/api/credits/balance', { credentials: 'same-origin' }),
-          fetch('/api/campaigns', { credentials: 'same-origin' }),
-          fetch('/api/social-accounts', { credentials: 'same-origin' }),
-          fetch('/api/brain', { credentials: 'same-origin' }),
-          fetch('/api/assets', { credentials: 'same-origin' }),
-          fetch('/api/competitors', { credentials: 'same-origin' }),
-          fetch('/api/post-deliveries', { credentials: 'same-origin' }),
-          fetch('/api/campaigns/outcomes', { credentials: 'same-origin' }),
-        ]);
-        if (postResponse.ok) {
-          const body = await postResponse.json();
-          if (!cancelled) setPosts(body.posts || []);
-        }
-        if (customerResponse.ok) {
-          const body = await customerResponse.json();
-          if (!cancelled) setCustomers(body.customers || []);
-        }
-        if (creditResponse.ok) {
-          const body = await creditResponse.json();
-          if (!cancelled && body.balance) setCreditBalance(body.balance);
-        }
-        if (campaignResponse.ok) {
-          const body = await campaignResponse.json();
-          if (!cancelled) setCampaigns(body.campaigns || []);
-        }
-        if (socialResponse.ok) {
-          const body = await socialResponse.json();
-          if (!cancelled) setSocialAccounts(body.socialAccounts || []);
-        }
-        if (brainResponse.ok) {
-          const body = await brainResponse.json();
-          if (!cancelled && body.brain) setAiBrain(body.brain);
-        }
-        if (assetResponse.ok) {
-          const body = await assetResponse.json();
-          if (!cancelled) setGeneratedImages(body.assets || []);
-        }
-        if (competitorResponse.ok) {
-          const body = await competitorResponse.json();
-          if (!cancelled) setCompetitors(body.competitors || []);
-        }
-        if (deliveryResponse.ok) {
-          const body = await deliveryResponse.json();
-          if (!cancelled) setPostDeliveries(body.deliveries || []);
-        }
-        if (!cancelled && outcomeResponse.ok) {
-          const body = await outcomeResponse.json();
-          setCampaignOutcomes(body.outcomes || []);
-        }
-        if (!cancelled) setSessionState('authenticated');
+        setCreditBalance(null);
+        setSessionState('authenticated');
+        const requests=[
+          ['/api/posts','posts',setPosts],
+          ['/api/customers','customers',setCustomers],
+          ['/api/credits/balance','balance',setCreditBalance],
+          ['/api/campaigns','campaigns',setCampaigns],
+          ['/api/social-accounts','socialAccounts',setSocialAccounts],
+          ['/api/brain','brain',setAiBrain],
+          ['/api/assets','assets',setGeneratedImages],
+          ['/api/competitors','competitors',setCompetitors],
+          ['/api/post-deliveries','deliveries',setPostDeliveries],
+          ['/api/campaigns/outcomes','outcomes',setCampaignOutcomes],
+        ] as const;
+        const results=await Promise.allSettled(requests.map(async ([url,key,setter])=>{
+          const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.timeout(15000)});
+          if(!response.ok)throw Error('Workspace data unavailable');
+          const body=await response.json();
+          if(body[key]===undefined||body[key]===null)throw Error('Workspace data unavailable');
+          if(!cancelled)(setter as (v:any)=>void)(body[key]);
+        }));
+        if(!cancelled)setWorkspaceDataError(results.some(r=>r.status==='rejected'));
       } catch {
-        if (!cancelled) setSessionState('unauthenticated');
+        if (!cancelled) setSessionState('unavailable');
       }
     }
     void loadSession();
@@ -295,11 +261,11 @@ export default function App() {
     const refreshCredits = () => {
       void fetch('/api/credits/balance', { credentials:'same-origin' })
         .then(async response => {
-          if (!response.ok) return;
+          if (!response.ok) {setCreditBalance(null);return;}
           const body = await response.json().catch(() => ({}));
-          if (body.balance) setCreditBalance(body.balance);
+          setCreditBalance(body.balance||null);
         })
-        .catch(() => undefined);
+        .catch(() => setCreditBalance(null));
     };
     window.addEventListener('v79:credits-updated', refreshCredits);
     return () => window.removeEventListener('v79:credits-updated', refreshCredits);
@@ -452,20 +418,15 @@ export default function App() {
     return body.campaign as Campaign;
   };
 
-  const handleSaveImageToLibrary = async (img: GeneratedImage): Promise<GeneratedImage> => {
+  const handleSaveImageToLibrary = async (generationToken: string): Promise<GeneratedImage> => {
     const response = await fetch('/api/assets', {
-      method:'POST',
+      method:'POST',credentials:'same-origin',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({
-        prompt:img.prompt,
-        dimension:img.dimension,
-        platformTarget:img.platformTarget,
-        imageUrl:img.imageUrl,
-      }),
+      body:JSON.stringify({generationToken}),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok || !body.asset) throw new Error(body.error || 'Could not save media asset.');
-    setGeneratedImages((items) => [body.asset, ...items.filter((item) => item.id !== body.asset.id)]);
+    setGeneratedImages(items => [body.asset,...items.filter(item=>item.id!==body.asset.id)]);
     return body.asset as GeneratedImage;
   };
 
@@ -503,6 +464,8 @@ export default function App() {
       </div>
     );
   }
+
+  if (sessionState === 'unavailable') return <main className="min-h-screen grid place-items-center bg-slate-950 text-white"><section className="text-center p-6"><h1 className="text-xl font-bold">V79 Marketing temporarily unavailable</h1><p className="mt-2">Your Hub access could not be verified. Please retry.</p><button onClick={()=>window.location.reload()} className="mt-4 rounded-lg bg-cyan-300 text-slate-950 px-4 py-2">Retry</button></section></main>;
 
   if (sessionState === 'unauthenticated') {
     return (
@@ -565,6 +528,7 @@ export default function App() {
 
       {/* Main App Canvas Body */}
       <main data-view={currentView} className="v79-workspace flex-1 max-w-[1540px] w-full mx-auto px-4 sm:px-5 xl:px-7 pt-5 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-5">
+        {workspaceDataError&&<div role="status" className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm">Some workspace data is unavailable. <button className="underline" onClick={()=>window.location.reload()}>Retry loading</button></div>}
         {currentView === 'landing' && (
           <LandingPage
             onStartDemo={handleGetStartedFromLanding}
@@ -619,18 +583,13 @@ export default function App() {
               setCustomers(items=>[body.customer,...items]);
               await refreshCampaignOutcomes();
             }}
-            onUpdateCustomerStatus={(id, status) => {
-              void (async () => {
-                const response = await fetch(`/api/customers/${encodeURIComponent(id)}/status`, {
-                  method:'PATCH',
-                  headers:{'Content-Type':'application/json'},
-                  body:JSON.stringify({status}),
-                });
-                const body = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(body.error || 'Customer status update failed.');
-                setCustomers(items => items.map(c => c.id===id ? {...c,status} : c));
-                await refreshCampaignOutcomes();
-              })().catch(error => console.error('Customer status update failed:', error));
+            onUpdateCustomerStatus={async (id,status) => {
+              const response=await fetch('/api/customers/'+encodeURIComponent(id)+'/status',{
+                method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})
+              });
+              if(!response.ok)throw Error('Customer status could not be updated.');
+              setCustomers(items=>items.map(c=>c.id===id?{...c,status}:c));
+              await refreshCampaignOutcomes();
             }}
           />
         )}
@@ -676,6 +635,7 @@ export default function App() {
 
         {currentView === 'ai-image' && (
           <AiImageGenerator
+            key={currentBusiness.id+":"+currentUser.id}
             business={currentBusiness}
             onSaveToLibrary={handleSaveImageToLibrary}
           />
@@ -784,7 +744,7 @@ export default function App() {
             V79 AI Engine Online
           </span>
           <span>|</span>
-          <span className="text-slate-500">Credits Remaining: {Math.max(0, creditBalance.monthlyAllowance + creditBalance.purchasedCredits + creditBalance.bonusCredits - creditBalance.usedCredits).toLocaleString()}</span>
+          <span className="text-slate-500">Credits Remaining: {creditBalance?Math.max(0, creditBalance.monthlyAllowance + creditBalance.purchasedCredits + creditBalance.bonusCredits - creditBalance.usedCredits).toLocaleString():"Unavailable"}</span>
         </div>
         <div className="text-slate-400 flex flex-wrap items-center justify-end gap-2">
           <span>V79 Digital Marketing v3.0</span>

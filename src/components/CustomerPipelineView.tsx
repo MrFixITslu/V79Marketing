@@ -22,7 +22,7 @@ interface CustomerPipelineViewProps {
   customers: CustomerInquiry[];
   campaigns: Campaign[];
   onAddCustomer: (customer: CustomerInquiry) => Promise<void>;
-  onUpdateCustomerStatus: (id: string, status: CustomerStatus) => void;
+  onUpdateCustomerStatus: (id: string, status: CustomerStatus) => Promise<void>;
 }
 
 export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
@@ -45,6 +45,13 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
   const [newCampaignId, setNewCampaignId] = useState('');
   const [savingInquiry, setSavingInquiry] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [statusError,setStatusError]=useState<{id:string;status:CustomerStatus}|null>(null);
+  const [pendingStatus,setPendingStatus]=useState<string|null>(null);
+  async function updateStatus(id:string,status:CustomerStatus){
+    if(pendingStatus)return;
+    setPendingStatus(id);setStatusError(null);
+    try{await onUpdateCustomerStatus(id,status);}catch{setStatusError({id,status});}finally{setPendingStatus(null);}
+  }
   const ownCampaigns = campaigns.filter(c => c.businessId === business.id);
 
   const pipelineStages: { key: CustomerStatus; label: string; bg: string; border: string; text: string }[] = [
@@ -108,6 +115,7 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
 
   return (
     <div className="space-y-6 pb-12">
+      {statusError&&<div role="alert" className="rounded-lg border border-red-500/40 p-3 text-sm">Customer status update failed. The previous status has been retained. <button disabled={!!pendingStatus} className="underline" onClick={()=>void updateStatus(statusError.id,statusError.status)}>Retry</button></div>}
       {/* Header */}
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -242,7 +250,8 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
 
                         <select
                           value={cust.status}
-                          onChange={(e) => onUpdateCustomerStatus(cust.id, e.target.value as CustomerStatus)}
+                          disabled={!!pendingStatus}
+                          onChange={(e) => void updateStatus(cust.id,e.target.value as CustomerStatus)}
                           className="text-[10px] font-bold bg-slate-50 border border-slate-200 rounded px-1.5 py-1 text-slate-700 focus:outline-none"
                         >
                           <option value="NEW_INQUIRY">New Inquiry</option>

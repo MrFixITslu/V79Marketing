@@ -59,6 +59,7 @@ export type HubLaunchSession = {
   organization: { id: string; name: string; slug: string };
   role: "owner" | "manager" | "staff" | "viewer";
   plan?: string;
+  hubSessionId?: string;
   entitlement: { product: "marketing"; enabled: boolean };
 };
 
