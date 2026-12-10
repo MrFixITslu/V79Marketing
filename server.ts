@@ -959,42 +959,60 @@ app.put("/api/businesses/:id", authenticate, requireMarketingPermission("busines
     hubNameCommitted = true;
   }
 
-  let existingBrand:any = {};
-  try { existingBrand = JSON.parse(existing.brand_profile_json || "{}"); } catch {}
-  const incomingBrand = updates.brandProfile || undefined;
-  const nextBrand = incomingBrand ? {
-    ...existingBrand,
-    ...incomingBrand,
-    fonts:incomingBrand.fonts ? { ...(existingBrand.fonts || {}), ...incomingBrand.fonts } : existingBrand.fonts,
-  } : existingBrand;
-
+  let updated:any;
   try {
-    db.prepare(`
-      UPDATE businesses
-      SET name = ?, slug = ?, logo_url = ?, cover_image_url = ?, industry = ?, description = ?, location = ?,
-          phone = ?, email = ?, website = ?, whatsapp = ?, opening_hours_json = ?, products_json = ?,
-          services_json = ?, brand_profile_json = ?, plan = ?
-      WHERE id = ?
-    `).run(
-      updates.name ?? existing.name,
-      nextSlug,
-      updates.logoUrl ?? existing.logo_url,
-      updates.coverImageUrl ?? existing.cover_image_url,
-      updates.industry ?? existing.industry,
-      updates.description ?? existing.description,
-      updates.location ?? existing.location,
-      updates.phone ?? existing.phone,
-      updates.email ?? existing.email,
-      updates.website ?? existing.website,
-      updates.whatsapp ?? existing.whatsapp,
-      updates.openingHours !== undefined ? JSON.stringify(updates.openingHours) : existing.opening_hours_json,
-      updates.products !== undefined ? JSON.stringify(updates.products) : existing.products_json,
-      updates.services !== undefined ? JSON.stringify(updates.services) : existing.services_json,
-      JSON.stringify(nextBrand),
-      existing.plan,
-      id
-    );
+    updated = db.transaction(() => {
+      // The Hub request above can yield while another request edits this
+      // profile or refreshes its entitlement. Rebase omitted fields on the
+      // current row inside a short SQLite write transaction.
+      const current = db.prepare("SELECT * FROM businesses WHERE id = ?").get(id) as any;
+      if (!current || current.hub_organization_id !== existing.hub_organization_id ||
+          (updates.name && current.name !== existing.name && current.name !== updates.name)) {
+        throw Object.assign(new Error("Profile identity changed during update"), { code:"PROFILE_RELOAD_REQUIRED" });
+      }
+      let currentBrand:any = {};
+      try { currentBrand = JSON.parse(current.brand_profile_json || "{}"); } catch {}
+      const incomingBrand = updates.brandProfile || undefined;
+      const nextBrand = incomingBrand ? {
+        ...currentBrand,
+        ...incomingBrand,
+        fonts:incomingBrand.fonts ? { ...(currentBrand.fonts || {}), ...incomingBrand.fonts } : currentBrand.fonts,
+      } : currentBrand;
+      db.prepare(`
+        UPDATE businesses
+        SET name = ?, slug = ?, logo_url = ?, cover_image_url = ?, industry = ?, description = ?, location = ?,
+            phone = ?, email = ?, website = ?, whatsapp = ?, opening_hours_json = ?, products_json = ?,
+            services_json = ?, brand_profile_json = ?
+        WHERE id = ?
+      `).run(
+        updates.name ?? current.name,
+        updates.slug ?? current.slug,
+        updates.logoUrl ?? current.logo_url,
+        updates.coverImageUrl ?? current.cover_image_url,
+        updates.industry ?? current.industry,
+        updates.description ?? current.description,
+        updates.location ?? current.location,
+        updates.phone ?? current.phone,
+        updates.email ?? current.email,
+        updates.website ?? current.website,
+        updates.whatsapp ?? current.whatsapp,
+        updates.openingHours !== undefined ? JSON.stringify(updates.openingHours) : current.opening_hours_json,
+        updates.products !== undefined ? JSON.stringify(updates.products) : current.products_json,
+        updates.services !== undefined ? JSON.stringify(updates.services) : current.services_json,
+        JSON.stringify(nextBrand),
+        id
+      );
+      return db.prepare("SELECT * FROM businesses WHERE id = ?").get(id);
+    }).immediate();
   } catch (error:any) {
+    if (error?.code === "PROFILE_RELOAD_REQUIRED") {
+      return res.status(409).json({
+        error: hubNameCommitted
+          ? "Hub saved the business name, but Marketing state changed. Reopen Marketing from Hub to resynchronise."
+          : "Business profile changed. Reload before retrying.",
+        code: hubNameCommitted ? "HUB_NAME_SYNC_PENDING" : "PROFILE_RELOAD_REQUIRED",
+      });
+    }
     if (String(error?.message || "").toLowerCase().includes("unique")) {
       return res.status(409).json({
         error: hubNameCommitted
@@ -1006,7 +1024,6 @@ app.put("/api/businesses/:id", authenticate, requireMarketingPermission("busines
     throw error; // The outer async boundary sends a safe 503; no unhandled rejection.
   }
 
-  const updated = db.prepare("SELECT * FROM businesses WHERE id = ?").get(id) as any;
   res.json({
     success: true,
     business: {
