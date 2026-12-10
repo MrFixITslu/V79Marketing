@@ -640,7 +640,14 @@ app.get("/api/platform/launch", authLimiter, async (req, res) => {
       maxAge: 30 * 60 * 1000,
       path: "/",
     });
-    return res.redirect(302, "/");
+    let destination="/";
+    const record=hubSession.recordId;
+    if(process.env.V79_MARKETING_SESSION_BINDING_ENABLED==="1" && typeof record==="string" && /^[A-Za-z0-9_-]{1,128}$/.test(record) && hasMarketingPermission(local.role,"content.read")){
+      const campaign=db.prepare("SELECT id FROM campaigns WHERE id=? AND business_id=?").get(record,local.businessId);
+      if(campaign)destination="/?"+new URLSearchParams({view:"campaigns",campaign:record}).toString();
+    }
+    res.setHeader("Cache-Control","no-store");res.setHeader("Referrer-Policy","no-referrer");
+    return res.redirect(302, destination);
   } catch (error:any) {
     console.warn("[V79 Marketing] Hub launch denied:", error?.message || error);
     const target = new URL(String(process.env.V79_HUB_PUBLIC_URL || "https://hub.v79sl.com").replace(/\/$/, ""));

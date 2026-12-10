@@ -16,11 +16,14 @@ interface CampaignBuilderProps {
 export const CampaignBuilder: React.FC<CampaignBuilderProps> = ({
   business, campaigns, posts, outcomes, onCreateNewPlan, onPrepareStep, onRegeneratedCampaign
 }) => {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const id=new URLSearchParams(window.location.search).get("campaign");
+    return id && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : null;
+  });
   const [regenerating,setRegenerating]=useState(false);
   const [regenMessage,setRegenMessage]=useState('');
   const ownCampaigns = campaigns.filter(campaign => campaign.businessId === business.id);
-  const activeCampaign = ownCampaigns.find(campaign => campaign.id === selectedId) || ownCampaigns[0];
+  const activeCampaign = selectedId ? ownCampaigns.find(campaign => campaign.id === selectedId) : ownCampaigns[0];
   const campaignPosts = activeCampaign
     ? posts.filter(post => post.businessId === business.id && post.campaignId === activeCampaign.id)
     : [];
@@ -70,6 +73,7 @@ export const CampaignBuilder: React.FC<CampaignBuilderProps> = ({
         </ol>
       </section>
 
+      {selectedId && !activeCampaign && <p role="status" className="rounded-xl border border-slate-200 p-3 text-sm text-slate-700">Requested campaign is unavailable. Choose an accessible saved plan.</p>}
       {ownCampaigns.length === 0 ? (
         <section className="rounded-3xl border border-dashed border-slate-300 bg-white p-8 text-center">
           <ClipboardList className="mx-auto h-9 w-9 text-orange-500" />
