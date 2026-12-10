@@ -60,7 +60,7 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
     if (customer.businessId !== business.id) return;
     setReferenceError("");
     try {
-      await navigator.clipboard.writeText(`Marketing enquiry: ${customer.id}`);
+      await navigator.clipboard.writeText(customer.id);
       setCopiedReference(customer.id);
     } catch {
       setReferenceError("Copy is unavailable. Select and copy the visible reference manually.");
@@ -213,7 +213,7 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
 
       <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700">
         <strong>Service request handoff (manual)</strong>
-        <p>For an approved enquiry, open Tiquet through Hub, confirm the same workspace and authorised client, and search existing requests before creating one. Add the marketing enquiry reference to its notes. Marketing does not create or verify the Tiquet job automatically.</p>
+        <p>For an approved enquiry, open Tiquet through Hub, confirm the same workspace and authorised client, and search existing requests before creating one. Paste the exact enquiry ID into the optional Marketing enquiry ID field in New Job Request and check for an existing claim. Tiquet records a manual claim; Marketing does not create or verify the job automatically.</p>
         {referenceError && <p role="alert">{referenceError}</p>}
       </div>
 
