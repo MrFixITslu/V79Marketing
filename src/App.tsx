@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { readMarketingView, marketingNavigationPath } from './lib/viewNavigation';
+import {mayLeaveCampaignDrafts} from './lib/unsavedDraft';
 import {
   Business,
   User,
@@ -96,9 +97,16 @@ export default function App() {
   const [skillHasUnsavedEdits,setSkillHasUnsavedEdits]=useState(false);
   const [contentHandoff, setContentHandoff] = useState<CampaignContentHandoff | null>(null);
   const [quickContentPrompt, setQuickContentPrompt] = useState('');
-  const [currentView, setCurrentView] = useState<ViewType>(() =>
+  const [currentView, setCurrentViewState] = useState<ViewType>(() =>
     typeof window === 'undefined' ? 'dashboard' : readMarketingView(window.location.search)
   );
+  const mayLeaveCurrentView=()=>mayLeaveCampaignDrafts()&&
+    (currentView!=='my-marketing-skill'||!skillHasUnsavedEdits||window.confirm('You have unsaved personal skill edits. Leave without saving?'));
+  const setCurrentView=(next:ViewType)=>{
+    if(next===currentView)return;
+    if(!mayLeaveCurrentView())return;
+    setCurrentViewState(next);
+  };
   const [currency, setCurrency] = useState<'XCD' | 'USD'>('XCD');
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try { return window.localStorage.getItem('v79-marketing-theme') === 'light' ? 'light' : 'dark'; }
@@ -315,13 +323,14 @@ export default function App() {
 
   // Sync selected business when user changes
   const handleSelectUser = (user: User) => {
+    if(user.id===currentUser.id||!mayLeaveCurrentView())return;
     setCurrentUser(user);
     const bus = businesses.find((b) => b.id === user.businessId);
     if (bus) {
       setCurrentBusiness(bus);
     }
     if (currentView !== 'admin-portal' && currentView !== 'admin') {
-      setCurrentView('dashboard');
+      setCurrentViewState('dashboard');
     }
   };
 
@@ -508,11 +517,7 @@ export default function App() {
         currentBusiness={currentBusiness}
         creditBalance={creditBalance}
         activeTab={currentView}
-        setActiveTab={(tab) => {
-          if(currentView==='my-marketing-skill'&&skillHasUnsavedEdits&&
-            !window.confirm('You have unsaved personal skill edits. Leave without saving?'))return;
-          setCurrentView(tab as ViewType);
-        }}
+        setActiveTab={(tab) => setCurrentView(tab as ViewType)}
         currency={currency}
         setCurrency={setCurrency}
         theme={theme}
@@ -596,6 +601,7 @@ export default function App() {
 
         {currentView === 'one-idea-campaign' && (
           <OneIdeaCampaignView
+            key={currentBusiness.id+":"+currentUser.id}
             business={currentBusiness}
             onCreateCampaign={handleCreateCampaign}
             onViewPlans={() => setCurrentView('campaigns')}
@@ -603,7 +609,7 @@ export default function App() {
         )}
 
         {currentView === 'my-marketing-skill' && <MyMarketingSkillView onUnsavedChange={setSkillHasUnsavedEdits} />}
-        {currentView === 'studio' && <CampaignStudioView business={currentBusiness} onCreateCampaign={handleCreateCampaign} />}
+        {currentView === 'studio' && <CampaignStudioView key={currentBusiness.id+":"+currentUser.id} business={currentBusiness} onCreateCampaign={handleCreateCampaign} />}
         {currentView === 'studio-approvals' && <StudioApprovalsView />}
 
         {currentView === 'ai_brain' && (
