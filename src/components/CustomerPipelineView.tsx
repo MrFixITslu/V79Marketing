@@ -53,6 +53,19 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
     try{await onUpdateCustomerStatus(id,status);}catch{setStatusError({id,status});}finally{setPendingStatus(null);}
   }
   const ownCampaigns = campaigns.filter(c => c.businessId === business.id);
+  const ownCustomers = customers.filter(c => c.businessId === business.id);
+  const [copiedReference, setCopiedReference] = useState("");
+  const [referenceError, setReferenceError] = useState("");
+  async function copyHandoffReference(customer: CustomerInquiry) {
+    if (customer.businessId !== business.id) return;
+    setReferenceError("");
+    try {
+      await navigator.clipboard.writeText(`Marketing enquiry: ${customer.id}`);
+      setCopiedReference(customer.id);
+    } catch {
+      setReferenceError("Copy is unavailable. Select and copy the visible reference manually.");
+    }
+  }
 
   const pipelineStages: { key: CustomerStatus; label: string; bg: string; border: string; text: string }[] = [
     { key: 'NEW_INQUIRY', label: 'New Inquiries', bg: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-700' },
@@ -101,7 +114,7 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
     window.open(`https://wa.me/${formattedPhone}?text=${text}`, '_blank');
   };
 
-  const filteredCustomers = customers.filter((c) => {
+  const filteredCustomers = ownCustomers.filter((c) => {
     if (activeTab === 'needs_attention') return c.status === 'NEW_INQUIRY' || c.status === 'FOLLOW_UP';
     if (searchQuery.trim()) {
       return (
@@ -139,7 +152,7 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
       </div>
 
       {/* Follow-Up Warning Engine Banner */}
-      {customers.filter((c) => c.status === 'NEW_INQUIRY' || c.status === 'FOLLOW_UP').length > 0 && (
+      {ownCustomers.filter((c) => c.status === 'NEW_INQUIRY' || c.status === 'FOLLOW_UP').length > 0 && (
         <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 rounded-3xl p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center font-bold shrink-0">
@@ -148,7 +161,7 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
             <div>
               <h3 className="font-extrabold text-sm">Follow-Up Action Required</h3>
               <p className="text-xs text-amber-100 mt-0.5">
-                You have {customers.filter((c) => c.status === 'NEW_INQUIRY' || c.status === 'FOLLOW_UP').length} customer inquiries awaiting reply. Follow up promptly so potential customers are not overlooked.
+                You have {ownCustomers.filter((c) => c.status === 'NEW_INQUIRY' || c.status === 'FOLLOW_UP').length} customer inquiries awaiting reply. Follow up promptly so potential customers are not overlooked.
               </p>
             </div>
           </div>
@@ -172,7 +185,7 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
                 : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
             }`}
           >
-            All Customers ({customers.length})
+            All Customers ({ownCustomers.length})
           </button>
           <button
             onClick={() => setActiveTab('needs_attention')}
@@ -182,7 +195,7 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
                 : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
             }`}
           >
-            Needs Attention ({customers.filter((c) => c.status === 'NEW_INQUIRY' || c.status === 'FOLLOW_UP').length})
+            Needs Attention ({ownCustomers.filter((c) => c.status === 'NEW_INQUIRY' || c.status === 'FOLLOW_UP').length})
           </button>
         </div>
 
@@ -196,6 +209,12 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
             className="w-full bg-white border border-slate-200 rounded-xl pl-9 pr-4 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700">
+        <strong>Service request handoff (manual)</strong>
+        <p>For an approved enquiry, open Tiquet through Hub, confirm the same workspace and authorised client, and search existing requests before creating one. Add the marketing enquiry reference to its notes. Marketing does not create or verify the Tiquet job automatically.</p>
+        {referenceError && <p role="alert">{referenceError}</p>}
       </div>
 
       {/* Kanban Pipeline Board */}
@@ -238,6 +257,12 @@ export const CustomerPipelineView: React.FC<CustomerPipelineViewProps> = ({
                         </p>
                       )}
                       {cust.notes && <p className="text-[11px] text-slate-500 line-clamp-2">{cust.notes}</p>}
+                      <div className="rounded-md bg-slate-50 p-2 text-[11px] text-slate-700">
+                        <span className="break-all">Marketing enquiry: {cust.id}</span>
+                        <button type="button" className="mt-1 block underline text-slate-700" onClick={() => void copyHandoffReference(cust)}>
+                          {copiedReference === cust.id ? "Reference copied" : "Copy service handoff reference"}
+                        </button>
+                      </div>
 
                       <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-1">
                         <button
