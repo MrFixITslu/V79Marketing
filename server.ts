@@ -1,3 +1,4 @@
+import {createWorkspaceSearch} from "./src/lib/workspace-search.mjs";
 import {startMarketingDashboard} from "./src/lib/marketing-dashboard-outbox.mjs";
 import {graphicDesignSchema,graphicStyleSchema} from "./src/lib/graphicDesignSchema.js";
 import {normaliseGraphicRaster} from "./src/lib/graphicRaster.js";
@@ -28,6 +29,8 @@ import {
   generateToken,
   verifyToken,
   verifyMarketingHubLineage,
+  verifyMarketingBackgroundEntitlement,
+  hasMarketingPermission,
   authenticate,
   requireTenantAccess,
   requireRole,
@@ -451,6 +454,13 @@ function cleanValue(value: unknown) {
   return typeof value === "string" ? value.trim().replace(/^['"]|['"]$/g, "") : "";
 }
 
+// Search is separately signed and uses the same live content permission as campaign listing.
+app.post("/api/platform/workspace-search",createWorkspaceSearch({
+  db,secret:String(process.env.V79_MARKETING_WORKSPACE_SEARCH_SECRET||""),
+  checkEntitlement:process.env.V79_MARKETING_SESSION_BINDING_ENABLED==="1"?verifyMarketingBackgroundEntitlement:null,
+  checkSession:process.env.V79_MARKETING_SESSION_BINDING_ENABLED==="1"?({hubSessionId,organizationId,scopedUserId}:any)=>verifyMarketingHubLineage(hubSessionId,organizationId,scopedUserId):null,
+  hasContentRead:(role:string)=>hasMarketingPermission(role,"content.read")
+}));
 app.post("/api/platform/provision", (req:any, res) => {
   const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
   const organization = body.organization && typeof body.organization === "object" && !Array.isArray(body.organization) ? body.organization : {};
