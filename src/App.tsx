@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { readMarketingView, marketingNavigationPath } from './lib/viewNavigation';
 import {mayLeaveCampaignDrafts} from './lib/unsavedDraft';
 import {
@@ -100,11 +100,15 @@ export default function App() {
   const [currentView, setCurrentViewState] = useState<ViewType>(() =>
     typeof window === 'undefined' ? 'dashboard' : readMarketingView(window.location.search)
   );
+  const [historyRevision,setHistoryRevision]=useState(0);
+  const lastNavigation=useRef(window.location.pathname+window.location.search+window.location.hash);
   const mayLeaveCurrentView=()=>mayLeaveCampaignDrafts()&&
     (currentView!=='my-marketing-skill'||!skillHasUnsavedEdits||window.confirm('You have unsaved personal skill edits. Leave without saving?'));
   const setCurrentView=(next:ViewType)=>{
     if(next===currentView)return;
     if(!mayLeaveCurrentView())return;
+    const path=marketingNavigationPath(window.location.href,next);
+    window.history.pushState({},'',path);lastNavigation.current=path;
     setCurrentViewState(next);
   };
   const [currency, setCurrency] = useState<'XCD' | 'USD'>('XCD');
@@ -124,7 +128,19 @@ export default function App() {
     if (path !== window.location.pathname + window.location.search + window.location.hash) {
       window.history.replaceState(window.history.state, '', path);
     }
+    lastNavigation.current=path;
   }, [currentView, sessionState]);
+  useEffect(()=>{
+    if(sessionState!=='authenticated')return;
+    const record=()=>{lastNavigation.current=window.location.pathname+window.location.search+window.location.hash;};
+    const pop=()=>{
+      if(!mayLeaveCurrentView()){window.history.replaceState({},'',lastNavigation.current);return;}
+      const next=readMarketingView(window.location.search);
+      setCurrentViewState(next);setContentHandoff(null);setHistoryRevision(n=>n+1);record();
+    };
+    window.addEventListener('popstate',pop);window.addEventListener('v79:marketing-navigation',record);
+    return()=>{window.removeEventListener('popstate',pop);window.removeEventListener('v79:marketing-navigation',record);};
+  },[currentView,sessionState,skillHasUnsavedEdits]);
 
   // A campaign handoff only applies while explicitly working in the content creator.
   // Leaving it never leaves a hidden campaign association on a later unrelated post.
@@ -691,6 +707,7 @@ export default function App() {
 
         {currentView === 'campaigns' && (
           <CampaignBuilder
+            key={currentBusiness.id+":"+currentUser.id+":"+historyRevision}
             business={currentBusiness}
             campaigns={campaigns}
             outcomes={campaignOutcomes}
