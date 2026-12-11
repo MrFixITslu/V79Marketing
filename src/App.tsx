@@ -625,7 +625,7 @@ export default function App() {
         )}
 
         {currentView === 'my-marketing-skill' && <MyMarketingSkillView onUnsavedChange={setSkillHasUnsavedEdits} />}
-        {currentView === 'studio' && <CampaignStudioView key={currentBusiness.id+":"+currentUser.id} business={currentBusiness} onCreateCampaign={handleCreateCampaign} />}
+        {currentView === 'studio' && <React.Fragment key={currentBusiness.id+":"+currentUser.id}><CampaignStudioView business={currentBusiness} onCreateCampaign={handleCreateCampaign} /></React.Fragment>}
         {currentView === 'studio-approvals' && <StudioApprovalsView />}
 
         {currentView === 'ai_brain' && (
