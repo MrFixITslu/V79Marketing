@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { db } from "./db.js";
 import { createHubEntitlementChecker } from "./hubEntitlement.js";
 import { hubManagedMapping } from "./hubManagedLink.js";
+import {createMarketingHubSessionChecker,validMarketingLineage} from "./hubSessionStatus.js";
 
 const checkHubSubscription = process.env.V79_ENTITLEMENT_RECHECK_ENABLED === "1"
   ? createHubEntitlementChecker({
@@ -10,6 +11,14 @@ const checkHubSubscription = process.env.V79_ENTITLEMENT_RECHECK_ENABLED === "1"
       secret: String(process.env.V79_MARKETING_LAUNCH_SECRET || ""),
     })
   : null;
+const bindingEnabled=process.env.V79_MARKETING_SESSION_BINDING_ENABLED==='1';
+if(bindingEnabled&&(!checkHubSubscription||process.env.V79_ALLOW_LEGACY_LOGIN!=='0'))throw Error('Marketing session binding requires signed entitlement and disabled legacy login');
+const checkHubSession=bindingEnabled?createMarketingHubSessionChecker({baseUrl:String(process.env.V79_HUB_INTERNAL_URL||''),secret:String(process.env.V79_MARKETING_LAUNCH_SECRET||'')}):null;
+export async function verifyMarketingHubLineage(hubSessionId:unknown,organizationId:string,scopedUserId:string){
+ if(!checkHubSession)return true;
+ if(!validMarketingLineage(hubSessionId))return false;
+ try{return await checkHubSession({hubSessionId,organizationId,scopedUserId})===true}catch{return false}
+}
 // Reuse the same server-signed Hub checker in publisher workers. No browser-supplied identity.
 export const verifyMarketingBackgroundEntitlement = checkHubSubscription;
 const TOKEN_EXPIRY = "30m";
@@ -33,8 +42,9 @@ export interface AuthenticatedRequest extends Request {
   };
 }
 
-export function generateToken(user: { id: string; email: string; name: string; role: string; businessId: string }) {
-  return jwt.sign(user, jwtSecret(), { expiresIn: TOKEN_EXPIRY, issuer: ISSUER, audience: AUDIENCE });
+export function generateToken(user: { id: string; email: string; name: string; role: string; businessId: string },hubSessionId?:unknown) {
+  if(bindingEnabled&&!validMarketingLineage(hubSessionId))throw Error("Verified Hub session required");
+  return jwt.sign({...user,...(validMarketingLineage(hubSessionId)?{hubSessionId}:{})}, jwtSecret(), { expiresIn: TOKEN_EXPIRY, issuer: ISSUER, audience: AUDIENCE });
 }
 
 export function verifyToken(token: string) {
@@ -45,6 +55,7 @@ export function verifyToken(token: string) {
       name: string;
       role: string;
       businessId: string;
+      hubSessionId?: unknown;
     };
   } catch {
     return null;
@@ -90,6 +101,7 @@ export async function authenticate(req: AuthenticatedRequest, res: Response, nex
         });
       }
       if (business?.hub_organization_id) {
+        if(!(await verifyMarketingHubLineage(decoded.hubSessionId,business.hub_organization_id,liveUser.hub_user_id)))return res.status(401).json({error:"Hub session is inactive or unavailable.",code:"HUB_SESSION_REVOKED"});
         const allowed = liveUser.hub_user_id && await checkHubSubscription({
           organizationId: business.hub_organization_id,
           scopedUserId: liveUser.hub_user_id,

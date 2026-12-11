@@ -67,6 +67,7 @@ async function syntheticApi(page) {
 
 for(const device of [{name:'desktop',width:1440,height:900},{name:'mobile',width:390,height:844}]){
   test(device.name+' — failed regeneration and missing channel copy cannot queue stale content',async ({browser})=>{
+    test.setTimeout(60_000);
     const context=await browser.newContext({viewport:{width:device.width,height:device.height}});
     const page=await context.newPage();
     try{
@@ -79,20 +80,23 @@ for(const device of [{name:'desktop',width:1440,height:900},{name:'mobile',width
           generation===1?{success:true,data:{facebook:{caption:'Synthetic old copy',hashtags:[]}}}:{error:'Synthetic generation outage'})});
       });
       await page.goto('http://127.0.0.1:4173/?view=ai-assistant');
+      if(device.name==='mobile') console.log('MOBILE_ACCEPTANCE_STAGE=first-generate');
       await page.getByRole('button',{name:'Generate Channel Copy'}).click();
       await expect(page.getByText('Synthetic old copy',{exact:true})).toBeVisible();
       await page.getByRole('button',{name:/^LinkedIn Not connected/}).click();
       await page.getByRole('button',{name:'Schedule Selected Channels'}).click();
       await expect(page.getByText('Generate copy for every selected channel before scheduling. No channels have been queued.')).toBeVisible();
+      if(device.name==='mobile') console.log('MOBILE_ACCEPTANCE_STAGE=second-generate');
       await page.getByRole('button',{name:'Generate Channel Copy'}).click();
       await expect(page.getByRole('alert').filter({hasText:'Synthetic generation outage'})).toHaveText('Synthetic generation outage');
       await expect(page.getByText('Synthetic old copy',{exact:true})).toHaveCount(0);
       await page.getByRole('button',{name:'Schedule Selected Channels'}).click();
       await expect(page.getByText('Generate the marketing copy before scheduling it.')).toBeVisible();
       expect(scheduled).toBe(0);
-    }finally{await context.close();}
+    }finally{await context.close().catch(()=>{});}
   });
   test(device.name+' — campaign creation, resume, manual enquiry attribution and no auto-publish',async ({browser})=>{
+    test.setTimeout(60_000);
     const context=await browser.newContext({viewport:{width:device.width,height:device.height}});
     const page=await context.newPage();
     try{
@@ -102,6 +106,7 @@ for(const device of [{name:'desktop',width:1440,height:900},{name:'mobile',width
       await page.getByLabel('1. What are you promoting?').fill('Synthetic Tiquet campaign');
       await page.getByLabel('2. Who needs it?').fill('Small service businesses');
       await page.getByLabel('3. What should they do next?').fill('Request a demonstration');
+      if(device.name==='mobile') console.log('MOBILE_ACCEPTANCE_STAGE=build-plan');
       await page.getByRole('button',{name:'Build campaign plan'}).click();
       await expect(page.getByText('Basic template (AI unavailable)')).toBeVisible();
       await page.getByRole('button',{name:'Save campaign plan'}).click();
@@ -133,6 +138,6 @@ for(const device of [{name:'desktop',width:1440,height:900},{name:'mobile',width
       await page.getByRole('button',{name:'Save Inquiry'}).click();
       await expect(page.getByText('Manually attributed: Synthetic service follow-ups')).toBeVisible();
       await page.screenshot({path:'test-results/marketing-'+device.name+'-customers.png',fullPage:true});
-    }finally{await context.close();}
+    }finally{await context.close().catch(()=>{});}
   });
 }

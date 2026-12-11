@@ -1,3 +1,10 @@
+import {createWorkspaceSearch} from "./src/lib/workspace-search.mjs";
+import {startMarketingDashboard} from "./src/lib/marketing-dashboard-outbox.mjs";
+import {graphicDesignSchema,graphicStyleSchema} from "./src/lib/graphicDesignSchema.js";
+import {normaliseGraphicRaster} from "./src/lib/graphicRaster.js";
+import {renderGraphicTemplate} from "./src/lib/graphicTemplate.js";
+import {GRAPHIC_PROMPT_LIMIT} from "./src/lib/graphicFormats.js";
+import {rememberGraphic,saveRememberedGraphic} from "./src/lib/graphicAssets.js";
 import express from "express";
 import crypto from "crypto";
 import path from "path";
@@ -10,7 +17,6 @@ import cookieParser from "cookie-parser";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { GoogleGenAI, Type } from "@google/genai";
-import { createServer as createViteServer } from "vite";
 import { db, initDb } from "./src/lib/db.js";
 import { profileImageExtension, allowedProfileMediaName, allowedProfileMediaOwner, PROFILE_LOGO_MAX_BYTES, PROFILE_BANNER_MAX_BYTES } from "./src/lib/profileMedia.js";
 import { createAgentCampaignDraft, listAgentCampaignDrafts } from "./src/lib/agentCampaignDrafts.js";
@@ -22,6 +28,9 @@ import { createHubAgentCampaignDraft } from "./src/lib/agentHubDrafts.js";
 import {
   generateToken,
   verifyToken,
+  verifyMarketingHubLineage,
+  verifyMarketingBackgroundEntitlement,
+  hasMarketingPermission,
   authenticate,
   requireTenantAccess,
   requireRole,
@@ -31,7 +40,7 @@ import {
 import { getCreditBalance, deductCredits, addCredits, refundCredits, CREDIT_COSTS } from "./src/lib/creditService.js";
 import { startPublisherWorker, processScheduledPosts } from "./src/lib/publisher.ts";
 import { resetBlockedDelivery } from "./src/lib/deliveryRetry.js";
-import { consumeHubLaunchTicket, verifyHubProvisionRequest, verifyHubSummaryRequest, signPlatformRequest } from "./src/lib/platform.js";
+import { consumeHubLaunchTicket, verifyHubProvisionRequest, verifyHubSummaryRequest, signPlatformRequest, requestHubOrganizationRename } from "./src/lib/platform.js";
 import { deprovisionHubTeamIdentity, provisionHubIdentity } from "./src/lib/hubProvisioning.js";
 import { queueMarketingEvent, startPlatformEventPump } from "./src/lib/platformEvents.js";
 import { decryptToken, encryptToken } from "./src/lib/tokenVault.js";
@@ -310,16 +319,14 @@ const competitorSchema = z.object({
   platform: z.enum(["facebook","instagram","linkedin","twitter","tiktok","youtube","google_business","whatsapp"]).default("instagram"),
 });
 
-const generatedAssetSchema = z.object({
-  prompt: z.string().min(1).max(800),
-  dimension: z.enum(["1080x1080", "1080x1350", "1080x1920", "1200x630", "1200x627"]),
-  platformTarget: z.string().min(1).max(120),
-  imageUrl: z.string().min(1).max(1500000).refine(value => value.startsWith("data:image/svg+xml;base64,"), "Only V79-generated SVG assets can be stored."),
-});
-
+const generatedAssetSchema = z.object({generationToken:z.string().uuid()}).strict();
 const visualTemplateSchema = z.object({
-  prompt: z.string().min(1).max(800),
-  dimension: z.enum(["1080x1080", "1080x1350", "1080x1920", "1200x630", "1200x627"]).default("1080x1080"),
+  prompt: z.string().trim().min(1).max(GRAPHIC_PROMPT_LIMIT),
+  headline:z.string().trim().min(1).max(180).optional(),
+  style:graphicStyleSchema.default("Social Graphic"),
+  design:graphicDesignSchema.optional(),
+  platformTarget:z.string().trim().min(1).max(120).default("Social Graphic"),
+  dimension: z.enum(["1080x1080", "1080x1350", "1080x1920", "1200x630", "1200x627","851x315","1584x396"]).default("1080x1080"),
 });
 
 const businessBrainSchema = z.object({
@@ -447,6 +454,13 @@ function cleanValue(value: unknown) {
   return typeof value === "string" ? value.trim().replace(/^['"]|['"]$/g, "") : "";
 }
 
+// Search is separately signed and uses the same live content permission as campaign listing.
+app.post("/api/platform/workspace-search",createWorkspaceSearch({
+  db,secret:String(process.env.V79_MARKETING_WORKSPACE_SEARCH_SECRET||""),
+  checkEntitlement:process.env.V79_MARKETING_SESSION_BINDING_ENABLED==="1"?verifyMarketingBackgroundEntitlement:null,
+  checkSession:process.env.V79_MARKETING_SESSION_BINDING_ENABLED==="1"?({hubSessionId,organizationId,scopedUserId}:any)=>verifyMarketingHubLineage(hubSessionId,organizationId,scopedUserId):null,
+  hasContentRead:(role:string)=>hasMarketingPermission(role,"content.read")
+}));
 app.post("/api/platform/provision", (req:any, res) => {
   const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
   const organization = body.organization && typeof body.organization === "object" && !Array.isArray(body.organization) ? body.organization : {};
@@ -610,6 +624,7 @@ app.get("/api/platform/launch", authLimiter, async (req, res) => {
   }
   try {
     const hubSession = await consumeHubLaunchTicket(ticket);
+    if(!(await verifyMarketingHubLineage(hubSession.hubSessionId,hubSession.organization.id,hubSession.user.id)))throw Error("Verified Hub session required");
     const local = provisionHubIdentity(hubSession);
     const token = generateToken({
       id: local.userId,
@@ -617,7 +632,7 @@ app.get("/api/platform/launch", authLimiter, async (req, res) => {
       name: hubSession.user.name,
       role: local.role,
       businessId: local.businessId,
-    });
+    },hubSession.hubSessionId);
     res.cookie("v79_marketing_session", token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -625,7 +640,14 @@ app.get("/api/platform/launch", authLimiter, async (req, res) => {
       maxAge: 30 * 60 * 1000,
       path: "/",
     });
-    return res.redirect(302, "/");
+    let destination="/";
+    const record=hubSession.recordId;
+    if(process.env.V79_MARKETING_SESSION_BINDING_ENABLED==="1" && typeof record==="string" && /^[A-Za-z0-9_-]{1,128}$/.test(record) && hasMarketingPermission(local.role,"content.read")){
+      const campaign=db.prepare("SELECT id FROM campaigns WHERE id=? AND business_id=?").get(record,local.businessId);
+      if(campaign)destination="/?"+new URLSearchParams({view:"campaigns",campaign:record}).toString();
+    }
+    res.setHeader("Cache-Control","no-store");res.setHeader("Referrer-Policy","no-referrer");
+    return res.redirect(302, destination);
   } catch (error:any) {
     console.warn("[V79 Marketing] Hub launch denied:", error?.message || error);
     const target = new URL(String(process.env.V79_HUB_PUBLIC_URL || "https://hub.v79sl.com").replace(/\/$/, ""));
@@ -938,77 +960,76 @@ app.put("/api/businesses/:id", authenticate, requireMarketingPermission("busines
       .get(req.user.id, id) as any;
     const hubUserId = String(user?.hub_user_id || "");
     const organizationId = String(existing.hub_organization_id || "");
-    const secret = String(process.env.V79_PLATFORM_SHARED_SECRET || "").trim();
-    const hubBase = String(process.env.V79_HUB_INTERNAL_URL || "");
-    if (!hubUserId || !organizationId || secret.length < 32 || !hubBase) {
-      return res.status(503).json({error:"Hub business identity update is not configured."});
-    }
-    const pathname = "/api/platform/organizations/rename";
-    const body = JSON.stringify({
-      organizationId, businessId:id, hubUserId, name:updates.name,
+    const result = await requestHubOrganizationRename({
+      organizationId,
+      scopedOwnerUserId: hubUserId,
+      marketingBusinessId: id,
+      marketingUserId: req.user.id,
+      expectedName: String(existing.name || ""),
+      name: updates.name,
     });
-    const timestamp = String(Date.now());
-    try {
-      const response = await fetch(new URL(pathname, hubBase), {
-        method:"POST",
-        headers:{
-          "content-type":"application/json",
-          "x-v79-service-id":"v79-marketing",
-          "x-v79-timestamp":timestamp,
-          "x-v79-signature":signPlatformRequest({method:"POST",pathname,timestamp,body,secret}),
-        },
-        body,
-        signal:AbortSignal.timeout(5000),
+    if (result.ok === false) {
+      return res.status(result.status).json({
+        error: "Hub did not confirm the requested business name. Marketing did not save the change; reload to verify the current name before retrying.",
       });
-      const result:any = await response.json().catch(() => ({}));
-      if (!response.ok ||
-          result?.organization?.id !== organizationId ||
-          result?.organization?.name !== updates.name) {
-        return res.status(response.status === 403 ? 403 : 503)
-          .json({error:"Hub did not confirm the requested business name. Marketing did not save the change; reload to verify the current name before retrying."});
-      }
-      hubNameCommitted = true;
-    } catch {
-      return res.status(503).json({error:"Hub confirmation was unavailable. Marketing did not save the change; reload to check Hub’s current business name before retrying."});
     }
+    hubNameCommitted = true;
   }
 
-  let existingBrand:any = {};
-  try { existingBrand = JSON.parse(existing.brand_profile_json || "{}"); } catch {}
-  const incomingBrand = updates.brandProfile || undefined;
-  const nextBrand = incomingBrand ? {
-    ...existingBrand,
-    ...incomingBrand,
-    fonts:incomingBrand.fonts ? { ...(existingBrand.fonts || {}), ...incomingBrand.fonts } : existingBrand.fonts,
-  } : existingBrand;
-
+  let updated:any;
   try {
-    db.prepare(`
-      UPDATE businesses
-      SET name = ?, slug = ?, logo_url = ?, cover_image_url = ?, industry = ?, description = ?, location = ?,
-          phone = ?, email = ?, website = ?, whatsapp = ?, opening_hours_json = ?, products_json = ?,
-          services_json = ?, brand_profile_json = ?, plan = ?
-      WHERE id = ?
-    `).run(
-      updates.name ?? existing.name,
-      nextSlug,
-      updates.logoUrl ?? existing.logo_url,
-      updates.coverImageUrl ?? existing.cover_image_url,
-      updates.industry ?? existing.industry,
-      updates.description ?? existing.description,
-      updates.location ?? existing.location,
-      updates.phone ?? existing.phone,
-      updates.email ?? existing.email,
-      updates.website ?? existing.website,
-      updates.whatsapp ?? existing.whatsapp,
-      updates.openingHours !== undefined ? JSON.stringify(updates.openingHours) : existing.opening_hours_json,
-      updates.products !== undefined ? JSON.stringify(updates.products) : existing.products_json,
-      updates.services !== undefined ? JSON.stringify(updates.services) : existing.services_json,
-      JSON.stringify(nextBrand),
-      existing.plan,
-      id
-    );
+    updated = db.transaction(() => {
+      // The Hub request above can yield while another request edits this
+      // profile or refreshes its entitlement. Rebase omitted fields on the
+      // current row inside a short SQLite write transaction.
+      const current = db.prepare("SELECT * FROM businesses WHERE id = ?").get(id) as any;
+      if (!current || current.hub_organization_id !== existing.hub_organization_id ||
+          (updates.name && current.name !== existing.name && current.name !== updates.name)) {
+        throw Object.assign(new Error("Profile identity changed during update"), { code:"PROFILE_RELOAD_REQUIRED" });
+      }
+      let currentBrand:any = {};
+      try { currentBrand = JSON.parse(current.brand_profile_json || "{}"); } catch {}
+      const incomingBrand = updates.brandProfile || undefined;
+      const nextBrand = incomingBrand ? {
+        ...currentBrand,
+        ...incomingBrand,
+        fonts:incomingBrand.fonts ? { ...(currentBrand.fonts || {}), ...incomingBrand.fonts } : currentBrand.fonts,
+      } : currentBrand;
+      db.prepare(`
+        UPDATE businesses
+        SET name = ?, slug = ?, logo_url = ?, cover_image_url = ?, industry = ?, description = ?, location = ?,
+            phone = ?, email = ?, website = ?, whatsapp = ?, opening_hours_json = ?, products_json = ?,
+            services_json = ?, brand_profile_json = ?
+        WHERE id = ?
+      `).run(
+        updates.name ?? current.name,
+        updates.slug ?? current.slug,
+        updates.logoUrl ?? current.logo_url,
+        updates.coverImageUrl ?? current.cover_image_url,
+        updates.industry ?? current.industry,
+        updates.description ?? current.description,
+        updates.location ?? current.location,
+        updates.phone ?? current.phone,
+        updates.email ?? current.email,
+        updates.website ?? current.website,
+        updates.whatsapp ?? current.whatsapp,
+        updates.openingHours !== undefined ? JSON.stringify(updates.openingHours) : current.opening_hours_json,
+        updates.products !== undefined ? JSON.stringify(updates.products) : current.products_json,
+        updates.services !== undefined ? JSON.stringify(updates.services) : current.services_json,
+        JSON.stringify(nextBrand),
+        id
+      );
+      return db.prepare("SELECT * FROM businesses WHERE id = ?").get(id);
+    }).immediate();
   } catch (error:any) {
+    if (error?.code === "PROFILE_RELOAD_REQUIRED") {
+      return res.status(409).json({
+        error: hubNameCommitted
+          ? "Hub saved the business name, but Marketing state changed. Reopen Marketing from Hub to resynchronise."
+          : "Business profile changed. Reload before retrying.",
+        code: hubNameCommitted ? "HUB_NAME_SYNC_PENDING" : "PROFILE_RELOAD_REQUIRED",
+      });
+    }
     if (String(error?.message || "").toLowerCase().includes("unique")) {
       return res.status(409).json({
         error: hubNameCommitted
@@ -1020,7 +1041,6 @@ app.put("/api/businesses/:id", authenticate, requireMarketingPermission("busines
     throw error; // The outer async boundary sends a safe 503; no unhandled rejection.
   }
 
-  const updated = db.prepare("SELECT * FROM businesses WHERE id = ?").get(id) as any;
   res.json({
     success: true,
     business: {
@@ -1070,12 +1090,7 @@ app.post("/api/credits/buy", authenticate, (_req, res) => {
 });
 
 app.get("/api/posts", authenticate, requireMarketingPermission("content.read"), (req: AuthenticatedRequest, res) => {
-  let rows: any[];
-  if (req.user!.role === "PLATFORM_ADMIN") {
-    rows = db.prepare("SELECT p.*,l.job_id production_job_id,l.delivery_id production_delivery_id FROM posts p LEFT JOIN production_post_links l ON l.post_id=p.id AND l.business_id=p.business_id ORDER BY p.created_at DESC").all();
-  } else {
-    rows = db.prepare("SELECT p.*,l.job_id production_job_id,l.delivery_id production_delivery_id FROM posts p LEFT JOIN production_post_links l ON l.post_id=p.id AND l.business_id=p.business_id WHERE p.business_id = ? ORDER BY p.created_at DESC").all(req.user!.businessId);
-  }
+  const rows = db.prepare("SELECT p.*,l.job_id production_job_id,l.delivery_id production_delivery_id FROM posts p LEFT JOIN production_post_links l ON l.post_id=p.id AND l.business_id=p.business_id WHERE p.business_id = ? ORDER BY p.created_at DESC").all(req.user!.businessId) as any[];
 
   const posts = rows.map((p) => ({
     id: p.id,
@@ -1099,7 +1114,7 @@ app.get("/api/posts", authenticate, requireMarketingPermission("content.read"), 
 app.post("/api/posts", authenticate, requireMarketingPermission("content.write"), (req: AuthenticatedRequest, res) => {
   try {
     const data = createPostSchema.parse(req.body);
-    if (req.user!.role !== "PLATFORM_ADMIN" && data.businessId !== req.user!.businessId) {
+    if (data.businessId !== req.user!.businessId) {
       return res.status(403).json({ error: "Forbidden: Cannot create post for another business" });
     }
 
@@ -1387,6 +1402,7 @@ app.get("/api/social-accounts", authenticate, requireMarketingPermission("social
   const rows = db.prepare(`
     SELECT s.id,s.business_id,s.platform,s.account_name,s.account_handle,s.connected,s.follower_count,s.last_synced_at,
            s.provider_account_id,s.expires_at,s.refresh_expires_at,s.token_scopes,s.legal_version,s.legal_consented_at,
+           CASE WHEN length(s.provider_account_id)>0 AND length(s.access_token_enc)>0 THEN 1 ELSE 0 END AS publish_ready,
            tr.state AS tiktok_refresh_state,tr.started_at AS tiktok_refresh_started_at
     FROM social_accounts s LEFT JOIN tiktok_refresh_attempts tr ON tr.account_id=s.id WHERE s.business_id=?
       AND (s.connected_by_user_id=? OR (s.connected_by_user_id IS NULL AND ?='BUSINESS_OWNER'))
@@ -1399,7 +1415,7 @@ app.get("/api/social-accounts", authenticate, requireMarketingPermission("social
       platform:row.platform,
       accountName:row.account_name,
       accountHandle:row.account_handle,
-      connected:Boolean(row.connected),
+      connected:Boolean(row.connected && row.publish_ready),
       followerCount:Number(row.follower_count || 0),
       lastSyncedAt:row.last_synced_at,
       providerAccountId:row.provider_account_id || undefined,
@@ -1718,20 +1734,13 @@ app.get("/api/assets", authenticate, requireMarketingPermission("content.read"),
 });
 
 app.post("/api/assets", authenticate, requireMarketingPermission("content.write"), (req: AuthenticatedRequest, res) => {
+  const parsed=generatedAssetSchema.safeParse(req.body);
+  if(!parsed.success)return res.status(400).json({error:"Generate a graphic before saving.",code:"INVALID_ASSET"});
   try {
-    const data = generatedAssetSchema.parse(req.body);
-    const id = `asset-${crypto.randomUUID()}`;
-    const createdAt = new Date().toISOString();
-    db.prepare(`
-      INSERT INTO media_assets (id,business_id,prompt,dimension,platform_target,image_url,created_at)
-      VALUES (?,?,?,?,?,?,?)
-    `).run(id,req.user!.businessId,data.prompt,data.dimension,data.platformTarget,data.imageUrl,createdAt);
-    res.status(201).json({
-      asset:{ id,businessId:req.user!.businessId,...data,createdAt },
-    });
-  } catch (error:any) {
-    res.status(400).json({ error:error?.message || "Invalid media asset" });
-  }
+    const asset=saveRememberedGraphic(db,req.user!,parsed.data.generationToken);
+    if(!asset)return res.status(404).json({error:"This preview has expired or is unavailable. Generate a new graphic.",code:"ASSET_EXPIRED"});
+    return res.status(201).json({asset});
+  }catch{return res.status(503).json({error:"The graphic could not be saved. Please retry.",code:"ASSET_SAVE_FAILED"});}
 });
 
 // --- AI GENERATION ENDPOINTS WITH CREDIT DEDUCTION & MODEL ROUTING ---
@@ -1866,61 +1875,57 @@ Return only JSON with this exact shape:
 
 app.post("/api/ai/generate-image", authenticate, requireMarketingPermission("ai.use"), aiGenerationLimiter, async (req: AuthenticatedRequest, res) => {
   try {
-    const data = visualTemplateSchema.parse(req.body);
+    const parsed = visualTemplateSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({error:"Check the description (1–8,000 characters), copy lengths, format and design options.",code:"INVALID_GRAPHIC_INPUT"});
+    const data = parsed.data;
     const businessId = req.user!.businessId;
-    const business = db.prepare("SELECT name,brand_profile_json FROM businesses WHERE id=?").get(businessId) as any;
+    const business = db.prepare("SELECT name,logo_url,brand_profile_json FROM businesses WHERE id=?").get(businessId) as any;
     if (!business) return res.status(404).json({ error:"Business workspace not found" });
 
-    let width = 1080;
-    let height = 1080;
-    if (data.dimension === "1080x1350") { width = 1080; height = 1350; }
-    if (data.dimension === "1080x1920") { width = 1080; height = 1920; }
-    else if (data.dimension === "1200x630" || data.dimension === "1200x627") {
-      width = 1200;
-      height = data.dimension === "1200x627" ? 627 : 630;
+    const profile=JSON.parse(business.brand_profile_json||"{}");
+    const owner=crypto.createHash("sha256").update(businessId).digest("hex").slice(0,32);
+    const prefix="/api/businesses/profile-media/"+owner+"/";
+    let logo:string|undefined;
+    const logoUrl=String(business.logo_url||"");
+    if(logoUrl.startsWith(prefix)){
+      const file=logoUrl.slice(prefix.length);
+      if(allowedProfileMediaName(file)){
+        try {
+          const bytes=await fsPromises.readFile(path.join(profileMediaRoot,owner,file));
+          const mime=file.endsWith(".png")?"image/png":file.endsWith(".webp")?"image/webp":"image/jpeg";
+          if(bytes.length<=PROFILE_LOGO_MAX_BYTES&&profileImageExtension(bytes,mime))logo="data:"+mime+";base64,"+bytes.toString("base64");
+        }catch{/* The verified business name remains visible. */}
+      }
     }
-
-    const brandProfile = JSON.parse(business.brand_profile_json || "{}");
-    const requestedColor = String(brandProfile?.primaryColor || "");
-    const brandCol = /^#[0-9A-Fa-f]{6}$/.test(requestedColor) ? requestedColor : "#EA580C";
-    const escapeXml = (value:unknown) => String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&apos;");
-    const titleText = escapeXml(data.prompt);
-    const subText = escapeXml(String(business.name || "V79 Marketing").toUpperCase());
-
-    const svgString = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
-      <defs>
-        <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="${brandCol}"/>
-          <stop offset="100%" stop-color="#1E293B"/>
-        </linearGradient>
-      </defs>
-      <rect width="${width}" height="${height}" fill="url(#bgGrad)"/>
-      <circle cx="${width * 0.85}" cy="${height * 0.15}" r="${width * 0.3}" fill="#FFFFFF" opacity="0.08"/>
-      <rect x="${width * 0.08}" y="${height * 0.08}" width="${width * 0.84}" height="${height * 0.84}" rx="24" fill="#0F172A" opacity="0.4" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="2"/>
-      <text x="${width * 0.12}" y="${height * 0.2}" font-family="sans-serif" font-size="20" font-weight="bold" fill="#FFFFFF" letter-spacing="2">${subText}</text>
-      <text x="${width * 0.12}" y="${height * 0.42}" font-family="sans-serif" font-size="${width > 1000 ? 52 : 40}" font-weight="800" fill="#FFFFFF">
-        <tspan x="${width * 0.12}" dy="0">${titleText.slice(0, 28)}</tspan>
-        <tspan x="${width * 0.12}" dy="64">${titleText.slice(28, 60) || "Official Promotion"}</tspan>
-      </text>
-      <rect x="${width * 0.12}" y="${height * 0.72}" width="${width * 0.4}" height="64" rx="32" fill="${brandCol}"/>
-      <text x="${width * 0.2}" y="${height * 0.72 + 40}" font-family="sans-serif" font-size="22" font-weight="bold" fill="#FFFFFF">EXPLORE NOW →</text>
-    </svg>`;
-
-    const base64Svg = Buffer.from(svgString).toString("base64");
+    let background:string|undefined;
+    if(data.design?.background){
+      try{
+        background=await normaliseGraphicRaster(data.design.background,data.dimension,750000);
+        if(background.length>1000000)throw Error("Image exceeds design capacity");
+      }catch{return res.status(422).json({error:"Background rejected. Choose a smaller JPEG or retry when the renderer is available.",code:"INVALID_GRAPHIC_BACKGROUND"});}
+    }
+    let imageUrl:string;
+    try{
+      const headline=data.headline||Array.from(data.prompt.split(/\r?\n/)[0]).slice(0,64).join("");
+      const design=data.design;
+      imageUrl=renderGraphicTemplate({dimension:data.dimension,headline,businessName:business.name,
+        color:design?.palette?.primary||String(profile.primaryColor||""),
+        secondary:design?.palette?.secondary||String(profile.secondaryColor||""),
+        accent:design?.palette?.accent||String(profile.accentColor||""),
+        style:data.style,logo,background,support:design?.support,cta:design?.cta,
+        font:design?.font,alignment:design?.alignment,position:design?.position,
+        headlineScale:design?.headlineScale,showLogo:design?.showLogo});
+    }catch{return res.status(422).json({error:"Copy does not fit this layout. Shorten the text, reduce headline size or select a larger format.",code:"HEADLINE_TOO_LONG"});}
+    const generationToken=rememberGraphic(req.user!,{prompt:data.prompt,dimension:data.dimension,platformTarget:data.platformTarget,imageUrl});
     return res.json({
       success:true,
-      imageUrl:`data:image/svg+xml;base64,${base64Svg}`,
+      imageUrl, generationToken,
       source:"brand-template",
       creditsCharged:0,
       remainingCredits:getCreditBalance(businessId).remainingCredits,
     });
   } catch (error:any) {
-    res.status(400).json({ error:error?.message || "Visual generation failed" });
+    res.status(503).json({ error:"The graphic could not be generated. Please retry.",code:"GRAPHIC_UNAVAILABLE" });
   }
 });
 
@@ -2470,8 +2475,10 @@ async function startServer() {
   startPublisherWorker(15000);
   marketingProduction.start();
   studioPublisher.start();
+  startMarketingDashboard(db);
   startPlatformEventPump(30000);
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "custom",

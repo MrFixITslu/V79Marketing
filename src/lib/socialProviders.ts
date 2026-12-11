@@ -214,10 +214,16 @@ export function buildAuthorizationUrl(platform: ProviderPlatform, state: string,
     url.searchParams.set("redirect_uri", redirectUri);
     url.searchParams.set("state", state);
     url.searchParams.set("response_type", "code");
-    url.searchParams.set(
-      "scope",
-      "pages_show_list,pages_read_engagement,pages_manage_posts,instagram_basic,instagram_content_publish"
-    );
+    const configId = env(platform === "facebook" ? "META_FACEBOOK_CONFIG_ID" : "META_INSTAGRAM_CONFIG_ID") || env("META_CONFIG_ID");
+    if (configId) {
+      if (!/^\d+$/.test(configId)) throw new Error("Meta login Configuration ID must contain digits only.");
+      url.searchParams.set("config_id", configId);
+      url.searchParams.set("override_default_response_type", "true");
+    } else {
+      url.searchParams.set("scope", platform === "facebook"
+        ? "pages_show_list,pages_read_engagement,pages_manage_posts"
+        : "pages_show_list,pages_read_engagement,instagram_basic,instagram_content_publish");
+    }
     return url.toString();
   }
 
