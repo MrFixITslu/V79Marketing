@@ -1,3 +1,4 @@
+import {installMarketingRetail} from "./src/lib/retail/pos-retail-receiver-http-20261211.mjs";
 import {createWorkspaceSearch} from "./src/lib/workspace-search.mjs";
 import {startMarketingDashboard} from "./src/lib/marketing-dashboard-outbox.mjs";
 import {graphicDesignSchema,graphicStyleSchema} from "./src/lib/graphicDesignSchema.js";
@@ -60,6 +61,7 @@ const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
 initDb();
+const retailMarketing=installMarketingRetail({db,checkEntitlement:verifyMarketingBackgroundEntitlement});
 
 app.disable("x-powered-by");
 if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
@@ -97,6 +99,7 @@ if (allowedOrigins.length) {
 // Exact studio-media endpoint only; no multipart or arbitrary uploads.
 app.use('/api/campaigns/:campaignId/studio-asset',
   express.raw({type:['image/png','image/jpeg','video/mp4'],limit:'8mb'}));
+if(retailMarketing)app.use('/api/platform/pos/retail-summary',express.raw({type:'application/json',limit:'64kb'}));
 app.use(express.json({ limit: "2mb", verify: (req:any, _res, body) => { req.rawBody = Buffer.from(body); } }));
 app.use(cookieParser());
 
@@ -449,6 +452,7 @@ app.post("/api/auth/logout", (req, res) => {
 
 
 // --- V79 HUB ACCESS & PLATFORM CONTRACTS ---
+if(retailMarketing)app.post('/api/platform/pos/retail-summary',retailMarketing);
 
 function cleanValue(value: unknown) {
   return typeof value === "string" ? value.trim().replace(/^['"]|['"]$/g, "") : "";
