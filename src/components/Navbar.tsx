@@ -247,7 +247,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   });
 
   return (
-    <header className="bg-[#07111f]/95 backdrop-blur-xl border-b border-[#17324d]/80 text-slate-100 sticky top-0 z-50">
+    <header className="bg-[#07111f]/95 backdrop-blur-xl border-b border-[#17324d]/80 text-slate-100 lg:sticky lg:top-0 z-50">
       {/* Top Utility Bar */}
       <div className="bg-[#06101d] px-3 sm:px-4 py-1.5 text-xs text-slate-400 flex items-center justify-between gap-2 font-medium border-b border-[#17324d]">
         <div className="flex items-center gap-2.5">
