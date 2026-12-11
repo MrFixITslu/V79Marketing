@@ -220,3 +220,37 @@ describe('exact multi-member Studio publication bridge — new targeted tests',(
     }finally{f.db.close();}
   });
 });
+
+describe('live approval scope immediately before dispatch',()=>{
+  it('blocks a manager whose approval role is revoked during asynchronous entitlement verification',async()=>{
+    const f=fixture();try{
+      const pkg=f.packageIt();
+      authoriseStudioPublication(f.db,approver,creator.id,f.campaignId,pkg.id,pkg.exactDigest,true,secret,now);
+      let dispatched=0;
+      const worker=createStudioPublisher(f.db,secret,{
+        env:{V79_STUDIO_PUBLISH_ENABLED:'1',V79_ENTITLEMENT_RECHECK_ENABLED:'1',APP_URL:'https://marketing.example.invalid'},
+        deps:{now:()=>now+200000,entitled:async()=>{
+          f.db.prepare("UPDATE users SET role='CONTENT_CREATOR' WHERE id='manager'").run();
+          return true;
+        },dispatch:async()=>{dispatched++;return {providerPostId:'fixture-only',publishedAt:time};}}
+      });
+      expect(await worker.tick()).toMatchObject({status:'BLOCKED'});
+      expect(dispatched).toBe(0);
+    }finally{f.db.close();}
+  });
+  it('blocks former sole-owner self-approval after demotion to manager',async()=>{
+    const f=fixture();try{
+      const pkg=f.packageIt();
+      f.db.prepare("UPDATE users SET role='BUSINESS_OWNER' WHERE id='creator'").run();
+      authoriseStudioPublication(f.db,{...creator,role:'BUSINESS_OWNER'},creator.id,f.campaignId,pkg.id,pkg.exactDigest,true,secret,now);
+      f.db.prepare("UPDATE users SET role='MARKETING_MANAGER' WHERE id='creator'").run();
+      let dispatched=0;
+      const worker=createStudioPublisher(f.db,secret,{
+        env:{V79_STUDIO_PUBLISH_ENABLED:'1',V79_ENTITLEMENT_RECHECK_ENABLED:'1',APP_URL:'https://marketing.example.invalid'},
+        deps:{now:()=>now+200000,entitled:async()=>true,dispatch:async()=>{dispatched++;return {providerPostId:'fixture-only',publishedAt:time};}}
+      });
+      expect(await worker.tick()).toMatchObject({status:'BLOCKED'});
+      expect(dispatched).toBe(0);
+    }finally{f.db.close();}
+  });
+});

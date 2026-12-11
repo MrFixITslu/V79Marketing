@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { installProductionTracking } from "./productionTracking.js";
 import { ensureAgentCampaignDraftTable } from "./agentCampaignDrafts.js";
 import { ensureMediaKeyTable } from "./mediaProviderVault.js";
+import { repairLegacyUserForeignKeys } from "./repairLegacyUserForeignKeys.js";
 import { ensurePersonalSkillTables } from "./personalMarketingSkills.js";
 import { ensureScopedSocialAccountIndexes } from "./socialAccountOwnership.js";
 import { ensureCustomerCampaignAttribution } from "./campaignAttribution.js";
@@ -320,6 +321,7 @@ export function initDb() {
   ensureColumn("social_oauth_states", "consented_at", "TEXT");
   ensureCustomerCampaignAttribution(db);
   migrateHubManagedUserEmailScope();
+  repairLegacyUserForeignKeys(db);
   // Creating the BYOK FK before this legacy users-table rename would bind it
   // to users_global_email_legacy and break both cleanup and account deletion.
   ensureMediaKeyTable(db);

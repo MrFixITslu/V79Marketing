@@ -39,12 +39,18 @@ import {
   X
 } from 'lucide-react';
 
+function IdentityImage({src,name,className}:{src?:string;name:string;className:string}){
+  const [failedSrc,setFailedSrc]=useState<string|undefined>(undefined);
+  if(src&&failedSrc!==src)return <img src={src} alt={name} className={className} onError={()=>setFailedSrc(src)}/>;
+  const initials=name.trim().split(/\s+/).slice(0,2).map(x=>x[0]?.toUpperCase()||'').join('')||'?';
+  return <span aria-label={name} role="img" className={className+' inline-grid place-items-center shrink-0 bg-slate-700 text-white text-[9px] font-bold'}>{initials}</span>;
+}
 interface NavbarProps {
   currentUser: User;
   onSwitchUser: (user: User) => void;
   users: User[];
   currentBusiness: Business;
-  creditBalance: CreditBalance;
+  creditBalance: CreditBalance | null;
   activeTab: string;
   setActiveTab: (tab: string) => void;
   theme: 'light' | 'dark';
@@ -152,9 +158,9 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   };
 
-  const totalCredits = creditBalance.monthlyAllowance + creditBalance.purchasedCredits + creditBalance.bonusCredits;
-  const remainingCredits = Math.max(0, totalCredits - creditBalance.usedCredits);
-  const creditPercent = Math.min(100, Math.round((remainingCredits / totalCredits) * 100));
+  const totalCredits = creditBalance ? creditBalance.monthlyAllowance + creditBalance.purchasedCredits + creditBalance.bonusCredits : 0;
+  const remainingCredits = creditBalance ? Math.max(0,totalCredits-creditBalance.usedCredits) : null;
+  const creditPercent = totalCredits>0&&remainingCredits!==null?Math.min(100,Math.round(remainingCredits/totalCredits*100)):0;
 
   // Define logical grouped navigation hubs aligned with Growth Platform architecture
   const navGroups = [
@@ -241,7 +247,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   });
 
   return (
-    <header className="bg-[#07111f]/95 backdrop-blur-xl border-b border-[#17324d]/80 text-slate-100 sticky top-0 z-50">
+    <header className="bg-[#07111f]/95 backdrop-blur-xl border-b border-[#17324d]/80 text-slate-100 lg:sticky lg:top-0 z-50">
       {/* Top Utility Bar */}
       <div className="bg-[#06101d] px-3 sm:px-4 py-1.5 text-xs text-slate-400 flex items-center justify-between gap-2 font-medium border-b border-[#17324d]">
         <div className="flex items-center gap-2.5">
@@ -288,7 +294,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={() => setActiveTab('landing')}
               className="flex items-center gap-3 cursor-pointer group"
             >
-              <img src="/brand/icon-transparent-256.png" alt="V79 Digital" width={36} height={36} className="w-9 h-9 object-contain" />
+              <img src="/brand/official/v1/marketing-192.png?release=native-icons-v2" alt="V79 Digital" width={36} height={36} className="w-9 h-9 object-contain" />
               <div className="hidden sm:block">
                 <span className="font-bold text-base tracking-tight text-slate-900 block leading-tight">
                   V79 Digital Marketing
@@ -301,11 +307,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Tenant / Business Identifier */}
             <div className="hidden md:flex items-center gap-2 bg-[#091728] border border-[#1a3854] rounded-xl px-3 py-1.5 text-xs text-slate-400">
-              <img
-                src={currentBusiness.logoUrl}
-                alt={currentBusiness.name}
-                className="w-5 h-5 rounded object-cover border border-[#284964]"
-              />
+              <IdentityImage src={currentBusiness.logoUrl} name={currentBusiness.name} className="w-5 h-5 rounded object-cover border border-[#284964]"/>
               <span className="font-semibold truncate max-w-[130px] text-slate-200">{currentBusiness.name}</span>
               <span className="bg-[#FF7A00]/10 text-[#ffad65] border border-[#FF7A00]/20 text-[9px] px-1.5 py-0.5 rounded font-mono font-bold">
                 {currentBusiness.plan}
@@ -324,7 +326,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="text-left hidden sm:block">
                 <div className="flex items-center gap-1">
                   <span className="font-semibold text-white font-mono">
-                    {remainingCredits.toLocaleString()}
+                    {remainingCredits===null?"Unavailable":remainingCredits.toLocaleString()}
                   </span>
                   <span className="text-[10px] text-slate-500">Credits</span>
                 </div>
@@ -347,11 +349,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onClick={() => setShowUserDropdown(!showUserDropdown)}
                 className="flex items-center gap-2 bg-[#091728] hover:bg-[#0d1e32] border border-[#1a3854] rounded-xl px-2.5 py-1.5 text-xs text-slate-400 transition-colors cursor-pointer"
               >
-                <img
-                  src={currentUser.avatarUrl}
-                  alt={currentUser.name}
-                  className="w-6 h-6 rounded-full object-cover border border-amber-500"
-                />
+                <IdentityImage src={currentUser.avatarUrl} name={currentUser.name} className="w-6 h-6 rounded-full object-cover border border-amber-500"/>
                 <div className="text-left hidden xl:block">
                   <p className="font-semibold text-slate-800 leading-tight">{currentUser.name.split(' ')[0]}</p>
                   <p className="text-[10px] text-slate-500">{currentUser.role.replace('_', ' ')}</p>
