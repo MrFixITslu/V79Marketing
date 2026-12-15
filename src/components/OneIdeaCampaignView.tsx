@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Business, Campaign, CampaignStep } from '../types';
 import { CheckCircle2, Layers, RefreshCw, Sparkles } from 'lucide-react';
 import { buildCampaignBrief } from '../lib/campaignBrief';
+import {useCampaignDraftGuard} from '../lib/unsavedDraft';
 
 interface OneIdeaCampaignViewProps {
   business: Business;
@@ -36,6 +37,8 @@ export const OneIdeaCampaignView: React.FC<OneIdeaCampaignViewProps> = ({ busine
   const [approvedSuccess, setApprovedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
+  useCampaignDraftGuard(!isSaved&&Boolean(ideaPrompt.trim()||desiredAction.trim()||confirmedFacts.trim()||generatedCampaign||
+    targetAudience!==(business.brandProfile?.targetAudience||'')),isGenerating||isSaving);
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();

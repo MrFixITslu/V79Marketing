@@ -59,6 +59,8 @@ export type HubLaunchSession = {
   organization: { id: string; name: string; slug: string };
   role: "owner" | "manager" | "staff" | "viewer";
   plan?: string;
+  hubSessionId?: string;
+  recordId?: string;
   entitlement: { product: "marketing"; enabled: boolean };
 };
 
@@ -88,4 +90,53 @@ export async function consumeHubLaunchTicket(ticket: string): Promise<HubLaunchS
   if (!response.ok) throw new Error(payload?.error || `V79 Hub returned HTTP ${response.status}`);
   if (!payload?.entitlement?.enabled) throw new Error("Your V79 subscription does not include V79 Marketing.");
   return payload as HubLaunchSession;
+}
+
+// Hub owns the canonical name. Use the exact owner-scoped rename contract,
+// not the summary/provisioning key or an unscoped local fallback.
+export async function requestHubOrganizationRename(input: {
+  organizationId: string;
+  scopedOwnerUserId: string;
+  marketingBusinessId: string;
+  marketingUserId: string;
+  expectedName: string;
+  name: string;
+}, fetchImpl: typeof fetch = fetch): Promise<{ ok: true } | { ok: false; status: 403 | 409 | 503 }> {
+  const baseUrl = clean(process.env.V79_HUB_INTERNAL_URL);
+  const secret = clean(process.env.V79_MARKETING_LAUNCH_SECRET);
+  if (!baseUrl || secret.length < 32 ||
+      !Object.values(input).every(v => typeof v === "string" && v.length > 0) ||
+      input.expectedName === input.name) return { ok: false, status: 503 };
+
+  const pathname = "/api/platform/organization/rename";
+  const occurredAt = new Date().toISOString();
+  // One event per user operation. Do not blindly retry a possibly committed
+  // rename: reload the canonical Hub state before starting a new operation.
+  const body = JSON.stringify({ ...input, eventId: crypto.randomUUID(), occurredAt });
+  const timestamp = String(Date.now());
+  const signature = signPlatformRequest({ method: "POST", pathname, timestamp, body, secret });
+  try {
+    const response = await fetchImpl(new URL(pathname, baseUrl), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-v79-service-id": LAUNCH_SERVICE_ID,
+        "x-v79-timestamp": timestamp,
+        "x-v79-signature": signature,
+      },
+      body,
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status === 403 || response.status === 409)
+      return { ok: false, status: response.status };
+    if (!response.ok || ![200, 202].includes(response.status))
+      return { ok: false, status: 503 };
+    const result = await response.json().catch(() => null);
+    if (result?.accepted !== true || result.organizationId !== input.organizationId ||
+        result.name !== input.name) return { ok: false, status: 503 };
+    return { ok: true };
+  } catch {
+    return { ok: false, status: 503 };
+  }
 }

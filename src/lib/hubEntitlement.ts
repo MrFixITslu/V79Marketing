@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 
-type CheckInput = { organizationId: string; scopedUserId: string };
+type CheckInput = { organizationId: string; scopedUserId: string; fresh?: boolean };
 type CheckConfig = { baseUrl: string; secret: string; now?: () => number; transport?: typeof fetch };
 
 export function createHubEntitlementChecker({ baseUrl, secret, now = Date.now, transport = fetch }: CheckConfig) {
@@ -11,12 +11,12 @@ export function createHubEntitlementChecker({ baseUrl, secret, now = Date.now, t
   const pathname = '/api/platform/entitlement/check';
   const url = new URL(pathname, baseUrl).toString();
 
-  return async function check({ organizationId, scopedUserId }: CheckInput): Promise<boolean> {
+  return async function check({ organizationId, scopedUserId, fresh=false }: CheckInput): Promise<boolean> {
     if (!organizationId || !scopedUserId) return false;
     const key = JSON.stringify([organizationId, scopedUserId]);
     const instant = now();
     const cachedUntil = cache.get(key) || 0;
-    if (cachedUntil > instant) return true;
+    if (!fresh && cachedUntil > instant) return true;
     cache.delete(key);
     const payload = JSON.stringify({ product: 'marketing', organizationId, scopedUserId });
     const timestamp = String(instant);
@@ -25,6 +25,7 @@ export function createHubEntitlementChecker({ baseUrl, secret, now = Date.now, t
     try {
       const response = await transport(url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
           'x-v79-service-id': 'v79-marketing',

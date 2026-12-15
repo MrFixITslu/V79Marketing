@@ -15,5 +15,6 @@ export function marketingNavigationPath(href: string, view: ViewType): string {
   const url = new URL(href);
   if (view === "dashboard" || !allowed.has(view)) url.searchParams.delete("view");
   else url.searchParams.set("view", view);
+  if (view !== "campaigns") url.searchParams.delete("campaign");
   return url.pathname + url.search + url.hash;
 }

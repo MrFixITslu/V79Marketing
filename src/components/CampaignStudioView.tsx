@@ -2,6 +2,7 @@ import React,{useEffect,useState} from 'react';
 import {Clapperboard,Image as ImageIcon,ShieldCheck,PlayCircle,ArrowRight,Check,AlertTriangle,
   RefreshCw,CalendarDays,SlidersHorizontal,FileText,ExternalLink} from 'lucide-react';
 import type {Business,Campaign,CampaignStep} from '../types';
+import {useCampaignDraftGuard} from '../lib/unsavedDraft';
 
 type Capability={provider:string;type:string;credentialSaved:boolean;connectionVerified:boolean;
   generationImplemented:boolean;generationEnabled:boolean;availability:string;description:string};
@@ -45,6 +46,9 @@ export function CampaignStudioView({business,onCreateCampaign}:{
   const [mediaPinStatus,setMediaPinStatus]=useState('');
   const [pinnedMedia,setPinnedMedia]=useState<{id:string;kind:string;mime:string;sha256:string}[]>([]);
   const [exactStoredMediaReviewed,setExactStoredMediaReviewed]=useState(false);
+  const exactReviewed=privatePackage?.status==='CREATIVE_REVIEWED_PRIVATE'&&status==='saved'&&
+    plan?.name===brief.trim().slice(0,120);
+  useCampaignDraftGuard(!exactReviewed&&Boolean(brief.trim()||concepts.length||asset||plan||captionEdit||video||importedImage||privatePackage),running||videoBusy);
 
 
   useEffect(()=>{

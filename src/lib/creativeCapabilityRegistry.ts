@@ -1,3 +1,4 @@
+import {openAiImageEnabled,OPENAI_IMAGE_MONTHLY_LIMIT} from './personalOpenAiImage.js';
 import type Database from 'better-sqlite3';
 import {listOwnMediaKeys,type MediaKeyActor} from './mediaProviderVault.js';
 export type CreativeProviderStatus={
@@ -28,7 +29,7 @@ export function creativeCapabilities(db:Database.Database,actor:MediaKeyActor,en
   return {providers:[...local,
     status('gemini','image',true,cloudEnabled,'Personal Gemini image adapter; per-use consent required; live connection not verified.'),
     status('gemini','text',true,true,'Personal Gemini text fallback; only with explicit per-request opt-in.'),
-    status('openai','image',false,false,'Credential storage only; image adapter not implemented.'),
+    status('openai','image',true,openAiImageEnabled(env),'Personal OpenAI image generation; '+OPENAI_IMAGE_MONTHLY_LIMIT+' requests per month during pilot; per-use consent required.'),
     status('fal','image',false,false,'Credential storage only; image adapter not implemented.'),
     status('replicate','video',false,false,'Credential storage only; video adapter not implemented.'),
     status('runway','video',false,false,'Credential storage only; video adapter not implemented.'),

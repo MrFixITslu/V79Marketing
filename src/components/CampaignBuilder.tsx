@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import {useCampaignDraftGuard} from '../lib/unsavedDraft';
 import { ArrowRight, CalendarDays, CheckCircle2, ClipboardList, Layers, Plus, Sparkles } from 'lucide-react';
 import type { Business, Campaign, CampaignStep, Post } from '../types';
 import type { CampaignOutcome } from '../lib/campaignAttribution';
@@ -16,11 +17,21 @@ interface CampaignBuilderProps {
 export const CampaignBuilder: React.FC<CampaignBuilderProps> = ({
   business, campaigns, posts, outcomes, onCreateNewPlan, onPrepareStep, onRegeneratedCampaign
 }) => {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const id=new URLSearchParams(window.location.search).get("campaign");
+    return id && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : null;
+  });
   const [regenerating,setRegenerating]=useState(false);
   const [regenMessage,setRegenMessage]=useState('');
+  useCampaignDraftGuard(false,regenerating);
+  const selectCampaign=(id:string)=>{
+    if(!/^[A-Za-z0-9_-]{1,128}$/.test(id))return;
+    const url=new URL(window.location.href);url.searchParams.set('view','campaigns');url.searchParams.set('campaign',id);
+    if(url.href!==window.location.href)window.history.pushState({},'',url.pathname+url.search+url.hash);
+    setSelectedId(id);window.dispatchEvent(new Event('v79:marketing-navigation'));
+  };
   const ownCampaigns = campaigns.filter(campaign => campaign.businessId === business.id);
-  const activeCampaign = ownCampaigns.find(campaign => campaign.id === selectedId) || ownCampaigns[0];
+  const activeCampaign = selectedId ? ownCampaigns.find(campaign => campaign.id === selectedId) : ownCampaigns[0];
   const campaignPosts = activeCampaign
     ? posts.filter(post => post.businessId === business.id && post.campaignId === activeCampaign.id)
     : [];
@@ -41,7 +52,7 @@ export const CampaignBuilder: React.FC<CampaignBuilderProps> = ({
         body:JSON.stringify({expectedSkillDigest:skill.current.digest})});
       const body=await response.json().catch(()=>({}));
       if(!response.ok||!body.campaign)throw Error(body.error||'Regeneration unavailable');
-      onRegeneratedCampaign?.(body.campaign);setSelectedId(body.campaign.id);
+      onRegeneratedCampaign?.(body.campaign);selectCampaign(body.campaign.id);
       setRegenMessage('New draft created with the latest skill. Generate new content and review it before scheduling; previous approvals were not reused.');
     }catch{setRegenMessage('Only the original creator can regenerate a saved campaign. Refresh your skill and try again.');}
     finally{setRegenerating(false);}
@@ -70,6 +81,7 @@ export const CampaignBuilder: React.FC<CampaignBuilderProps> = ({
         </ol>
       </section>
 
+      {selectedId && !activeCampaign && <p role="status" className="rounded-xl border border-slate-200 p-3 text-sm text-slate-700">Requested campaign is unavailable. Choose an accessible saved plan.</p>}
       {ownCampaigns.length === 0 ? (
         <section className="rounded-3xl border border-dashed border-slate-300 bg-white p-8 text-center">
           <ClipboardList className="mx-auto h-9 w-9 text-orange-500" />
@@ -83,7 +95,7 @@ export const CampaignBuilder: React.FC<CampaignBuilderProps> = ({
             <h2 className="mb-3 text-sm font-bold text-slate-900">Saved plans ({ownCampaigns.length})</h2>
             <div className="space-y-2">
               {ownCampaigns.map(campaign => (
-                <button type="button" key={campaign.id} onClick={() => setSelectedId(campaign.id)}
+                <button type="button" key={campaign.id} disabled={regenerating} onClick={() => selectCampaign(campaign.id)}
                   aria-pressed={activeCampaign?.id === campaign.id}
                   className={`block w-full rounded-xl border p-3 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600 ${activeCampaign?.id === campaign.id ? 'border-orange-500 bg-orange-50' : 'border-slate-200 bg-slate-50 hover:border-orange-300'}`}>
                   <span className="block truncate text-sm font-bold text-slate-900">{campaign.name}</span>

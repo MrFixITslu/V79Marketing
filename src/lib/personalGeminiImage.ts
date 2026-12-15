@@ -7,7 +7,7 @@ import {readOwnMediaCredential,type MediaKeyActor} from './mediaProviderVault.js
 // Production closed by default. The server operator must first verify actual
 // billing and configure an approved policy. User per-request opt-in is separate.
 export const cloudImageInput=z.object({
-  prompt:z.string().trim().min(20).max(800),
+  prompt:z.string().trim().min(20).max(8000),
   aspectRatio:z.enum(['1:1','4:5','9:16']).default('4:5'),
   useMyKey:z.literal(true),
   acknowledgeCost:z.literal(true),

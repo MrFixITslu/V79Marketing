@@ -24,7 +24,8 @@ function liveIdentity(db:Database.Database,row:PublicationRecord){
     .get(row.approver_user_id,row.business_id) as {role:string;hub:string|null}|undefined;
   if(!creator?.org||!creator.hub||!approver?.hub||
      !hasMarketingPermission(creator.creatorRole,'content.write')||
-     !['BUSINESS_OWNER','MARKETING_MANAGER'].includes(approver.role))
+     !['BUSINESS_OWNER','MARKETING_MANAGER'].includes(approver.role)||
+     (row.creator_user_id===row.approver_user_id&&approver.role!=='BUSINESS_OWNER'))
     throw Error('Creator or independent publishing approver no longer authorised');
   return {...creator,approverHub:approver.hub} as {org:string;hub:string;creatorRole:string;approverHub:string};
 }
@@ -78,6 +79,12 @@ export function createStudioPublisher(db:Database.Database,secret:string,
         ]);
         if(!creatorEntitled||!approverEntitled)
           throw Error('Live creator or publishing approver Hub entitlement denied');
+        // The asynchronous Hub checks may overlap a local role or identity
+        // change. Revalidate local authority and bind it to the checked IDs.
+        const currentIdentity=liveIdentity(db,job);
+        if(currentIdentity.org!==identity.org||currentIdentity.hub!==identity.hub||
+           currentIdentity.approverHub!==identity.approverHub)
+          throw Error('Publishing identity changed during entitlement verification');
         const checked=verifyStudioDispatch(db,job,secret);
         const row=checked.account,platform=job.channel as ProviderPlatform;
         if(!studioProductionChannelAllowed(platform))
