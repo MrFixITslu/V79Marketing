@@ -1,7 +1,7 @@
 name: V79 CI/CD
 on:
   pull_request:
-    branches: [main]
+    branches: [main, review/marketing-live-source-5791dc-20261217]
   push:
     branches: [main]
   workflow_dispatch:
